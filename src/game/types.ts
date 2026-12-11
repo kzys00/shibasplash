@@ -1,0 +1,240 @@
+export type TeamId = 'orange' | 'cyan';
+
+export type GamePhase = 'title' | 'weapon_select' | 'waiting_room' | 'playing' | 'paused' | 'gameover';
+
+export type LobbyStage = 'weapon_select' | 'waiting_room';
+
+export type RoomMode = 'solo' | 'quickplay' | 'private';
+
+export type CpuPersona = 'flanker' | 'defender' | 'skirmisher';
+
+export type StageId =
+  | 'chuo_courtyard'
+  | 'school_buildings'
+  | 'gym_hall'
+  | 'campus_grounds'
+  | 'mega_campus';
+
+export type WeaponId =
+  | 'pen_shooter'
+  | 'marker_roller'
+  | 'paint_charger'
+  | 'glue_slosher'
+  | 'stamp_dualies';
+
+export interface WeaponSpec {
+  id: WeaponId;
+  name: string;
+  motif: string;
+  tagline: string;
+  inkCost: number;
+  cooldownSec: number;
+  pellets: number;
+  spread: number;
+  speed: number;
+  gravity: number;
+  paintRadius: number;
+  damage: number;
+  lifeSec: number;
+  moveSpeedMult: number;
+  rollerTrailRadius?: number;
+  stats: {
+    paint: number; // 1..5
+    range: number; // 1..5
+    mobility: number; // 1..5
+  };
+}
+
+export type ObstacleKind =
+  | 'desk'
+  | 'easel'
+  | 'tobibako'
+  | 'wall'
+  | 'bench'
+  | 'pillar'
+  | 'blackboard'
+  | 'locker'
+  | 'goal'
+  | 'bleacher'
+  | 'cafetable'
+  | 'net'
+  | 'platform'
+  | 'building_wall';
+
+export interface ArenaObstacle {
+  id: string;
+  kind: ObstacleKind;
+  x: number;
+  z: number;
+  width: number;
+  depth: number;
+  height: number;
+  climbable?: boolean;
+  zone?: string;
+}
+
+export interface StageSpec {
+  id: StageId;
+  name: string;
+  subtitle: string;
+  description: string;
+  width: number;
+  depth: number;
+  gridCols: number;
+  gridRows: number;
+  theme: 'courtyard' | 'indoor' | 'gym' | 'grounds' | 'mega';
+  orangeSpawns: Array<{ x: number; z: number; yaw: number }>;
+  cyanSpawns: Array<{ x: number; z: number; yaw: number }>;
+  obstacles: ArenaObstacle[];
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  team: TeamId;
+  weapon: WeaponId;
+  isCpu: boolean;
+  cpuPersona?: CpuPersona;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  grounded: boolean;
+  coyoteTimer: number;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  maxHp: number;
+  ink: number;
+  maxInk: number;
+  specialCharge: number; // 0..100
+  specialActiveTimer: number;
+  submerging: boolean;
+  shooting: boolean;
+  alive: boolean;
+  respawnTimer: number;
+  invulnTimer: number;
+  hitFlashTimer: number;
+  paintedCells: number;
+  splats: number;
+  joinedAt: number;
+}
+
+export interface InkProjectile {
+  id: number;
+  ownerId: string;
+  team: TeamId;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  gravity: number;
+  radius: number;
+  paintRadius: number;
+  damage: number;
+  life: number;
+  active: boolean;
+}
+
+export interface InkBomb {
+  id: number;
+  ownerId: string;
+  team: TeamId;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  fuse: number;
+  active: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  team: TeamId | 'system';
+  text: string;
+  timestamp: number;
+}
+
+export interface KillFeedItem {
+  id: string;
+  attackerName: string;
+  attackerTeam: TeamId;
+  victimName: string;
+  victimTeam: TeamId;
+  weaponName: string;
+  createdAt: number;
+}
+
+export interface MatchConfig {
+  stageId: StageId;
+  durationSec: number;
+  cpuCount: number; // 0..3 in online, 3..5 in solo
+  mode: RoomMode;
+}
+
+export interface RosterMember {
+  id: string;
+  name: string;
+  team: TeamId;
+  weapon: WeaponId;
+  ready: boolean;
+  isHost: boolean;
+  isCpu: boolean;
+  joinedAt: number;
+}
+
+export interface TurfStats {
+  orangeCells: number;
+  cyanCells: number;
+  neutralCells: number;
+  totalPaintable: number;
+  orangePct: number;
+  cyanPct: number;
+}
+
+export interface HudSnapshot {
+  phase: GamePhase;
+  stageId: StageId;
+  stageName: string;
+  countdownTimer: number; // > 0 during Team Intro + 3-2-1-GO!
+  timeRemaining: number;
+  orangePct: number;
+  cyanPct: number;
+  localName: string;
+  localHp: number;
+  localMaxHp: number;
+  localInk: number;
+  localMaxInk: number;
+  localSpecial: number;
+  localSpecialActive: boolean;
+  localWeapon: WeaponId;
+  localSubmerging: boolean;
+  localOnOwnInk: boolean;
+  localOnEnemyInk: boolean;
+  localAlive: boolean;
+  localRespawnTimer: number;
+  localTeam: TeamId;
+  localSplats: number;
+  localPaintedCells: number;
+  waitingInPracticeZone: boolean;
+  pointerLocked: boolean;
+  winner: TeamId | 'draw' | null;
+  killFeed: KillFeedItem[];
+  scoreboard: Array<{
+    id: string;
+    name: string;
+    team: TeamId;
+    weapon: WeaponId;
+    isCpu: boolean;
+    splats: number;
+    paintedCells: number;
+  }>;
+}

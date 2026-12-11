@@ -1,0 +1,2131 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { soundEngine } from './audio';
+import {
+  type BuiltCampusScene,
+  type CharacterVisualRig,
+  type FloatingWeaponShowcase,
+  buildStageEnvironment,
+  createCharacterRig,
+  createFloatingWeaponShowcase,
+  makeContactShadowTexture,
+} from './campusBuilder';
+import type { NetPacket, PeerNetworkManager } from './network';
+import {
+  BOMB_INK_COST,
+  PLAYER_MAX_HP,
+  PLAYER_MAX_INK,
+  TEAM_COLORS,
+  TurfGrid,
+  applyMouseLookDelta,
+  canDamagePlayersInPhase,
+  canFireInWaitingRoom,
+  decideCpuAction,
+  determineWinner,
+  getCpuPersonaForIndex,
+  getTeamSpawnPoint,
+  isPointBlockedByObstacle,
+  shouldRequestPointerLockOnMouseDown,
+  stepPlayerState,
+} from './rules';
+import { WAITING_CLASSROOM_PRACTICE_X, WAITING_CLASSROOM_STAGE, getStageSpec } from './stages';
+import type {
+  GamePhase,
+  HudSnapshot,
+  InkBomb,
+  InkProjectile,
+  KillFeedItem,
+  PlayerState,
+  RosterMember,
+  StageId,
+  StageSpec,
+  TeamId,
+  WeaponId,
+} from './types';
+import { getWeaponSpec } from './weapons';
+
+interface Particle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  scale: number;
+  team: TeamId;
+}
+
+const MAX_PROJECTILES = 140;
+const MAX_BOMBS = 24;
+const MAX_PARTICLES = 220;
+
+const _mat4 = new THREE.Matrix4();
+const _vec3A = new THREE.Vector3();
+const _vec3B = new THREE.Vector3();
+const _vec3C = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+const _scale = new THREE.Vector3();
+const _color = new THREE.Color();
+
+export class SceneController {
+  private container: HTMLElement;
+  private network: PeerNetworkManager;
+  private onHudUpdate: (hud: HudSnapshot) => void;
+  private onPhaseChange: (phase: GamePhase) => void;
+
+  private renderer!: THREE.WebGLRenderer;
+  private scene!: THREE.Scene;
+  private camera!: THREE.PerspectiveCamera;
+  private campus!: BuiltCampusScene;
+  private shadowTexture!: THREE.CanvasTexture;
+  private isSoftwareGl = false;
+
+  private currentStage: StageSpec = getStageSpec('chuo_courtyard');
+  private isWaitingRoomMap = false;
+  private showcase: FloatingWeaponShowcase | null = null;
+  private turf = new TurfGrid(this.currentStage);
+  private turfDirty = false;
+
+  private players = new Map<string, PlayerState>();
+  private rigs = new Map<string, CharacterVisualRig>();
+  private localPlayerId = 'local-player';
+
+  private projectiles: InkProjectile[] = [];
+  private projInstanced!: THREE.InstancedMesh;
+  private nextProjId = 1;
+
+  private bombs: InkBomb[] = [];
+  private bombInstanced!: THREE.InstancedMesh;
+  private nextBombId = 1;
+
+  private particles: Particle[] = [];
+  private partInstanced!: THREE.InstancedMesh;
+  private partCursor = 0;
+
+  private killFeed: KillFeedItem[] = [];
+  private phase: GamePhase = 'title';
+  private countdownTimer = 0;
+  private timeRemaining = 90;
+  private matchElapsed = 0;
+  private winner: TeamId | 'draw' | null = null;
+  private hitstopTimer = 0;
+  private cameraTrauma = 0;
+  private fireCooldown = 0;
+  private rollerTrailTimer = 0;
+  private cpuFireCooldowns = new Map<string, number>();
+
+  // Input states
+  private keysHeld = new Set<string>();
+  private jumpQueued = false;
+  private bombQueued = false;
+  private specialQueued = false;
+  private mouseLeftHeld = false;
+  private mouseRightHeld = false;
+  private touchShootHeld = false;
+  private touchSubmergeHeld = false;
+  private joyVec = { x: 0, y: 0 };
+  private cameraYaw = -Math.PI / 2;
+  private cameraPitch = 0.08;
+  private isDraggingLook = false;
+  private pointerLocked = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private lookTouchId: number | null = null;
+
+  private lastTickMs = performance.now();
+  private frameId = 0;
+  private disposed = false;
+  private lastHudEmit = 0;
+  private lastNetSync = 0;
+  private lastTimerBroadcast = 0;
+  private lastTurfBroadcast = 0;
+  private prevSubmerging = false;
+
+  private camPosCurrent = new THREE.Vector3(14, 11.2, 8);
+  private camTargetCurrent = new THREE.Vector3(4, 2.2, 0);
+
+  constructor(
+    container: HTMLElement,
+    network: PeerNetworkManager,
+    onHudUpdate: (hud: HudSnapshot) => void,
+    onPhaseChange: (phase: GamePhase) => void,
+  ) {
+    this.container = container;
+    this.network = network;
+    this.onHudUpdate = onHudUpdate;
+    this.onPhaseChange = onPhaseChange;
+
+    this.network.setTurfProvider(() => this.turf.cells);
+    this.initThree();
+    this.initPools();
+    this.bindEvents();
+    this.turf.reset(this.currentStage);
+    this.redrawTurfCanvasFromGrid();
+    this.startLoop();
+  }
+
+  private initThree(): void {
+    this.isSoftwareGl = (() => {
+      const probe = document.createElement('canvas').getContext('webgl2');
+      if (!probe) return true;
+      const ext = probe.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+      const gpu = String(probe.getParameter(param));
+      probe.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(
+      this.container.clientWidth || window.innerWidth,
+      this.container.clientHeight || window.innerHeight,
+    );
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    const skyColor = new THREE.Color(0xd2ebff);
+    this.scene.background = skyColor;
+    this.scene.fog = new THREE.FogExp2(0xd2ebff, 0.0065);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    const hemi = new THREE.HemisphereLight(0xa3d5ff, 0x5c6b5e, 0.88);
+    hemi.position.set(0, 50, 0);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xffdfa8, 1.55);
+    sun.position.set(28, 42, 22);
+    sun.castShadow = !this.isSoftwareGl;
+    if (sun.castShadow) {
+      sun.shadow.mapSize.width = 1024;
+      sun.shadow.mapSize.height = 1024;
+      sun.shadow.camera.near = 2;
+      sun.shadow.camera.far = 130;
+      const d = 42;
+      sun.shadow.camera.left = -d;
+      sun.shadow.camera.right = d;
+      sun.shadow.camera.top = d;
+      sun.shadow.camera.bottom = -d;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.02;
+    }
+    this.scene.add(sun);
+
+    const rim = new THREE.DirectionalLight(0x8ecae6, 0.45);
+    rim.position.set(-28, 22, -24);
+    this.scene.add(rim);
+
+    const aspect =
+      (this.container.clientWidth || window.innerWidth) /
+      (this.container.clientHeight || window.innerHeight);
+    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.2, 280);
+
+    this.shadowTexture = makeContactShadowTexture();
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.campus = buildStageEnvironment(
+      this.scene,
+      this.currentStage,
+      maxAniso,
+      !this.isSoftwareGl,
+    );
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+  }
+
+  private initPools(): void {
+    const projGeo = new THREE.SphereGeometry(0.24, 10, 8);
+    const projMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2, metalness: 0.08 });
+    this.projInstanced = new THREE.InstancedMesh(projGeo, projMat, MAX_PROJECTILES);
+    this.projInstanced.frustumCulled = false;
+    this.projInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.projInstanced);
+
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      this.projectiles.push({
+        id: 0,
+        ownerId: '',
+        team: 'orange',
+        x: 0,
+        y: -50,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        gravity: 13.5,
+        radius: 0.24,
+        paintRadius: 1.55,
+        damage: 24,
+        life: 0,
+        active: false,
+      });
+      _mat4.makeScale(0, 0, 0);
+      this.projInstanced.setMatrixAt(i, _mat4);
+      this.projInstanced.setColorAt(i, _color.setHex(0xffffff));
+    }
+
+    // Bomb pool (triangular prism/pyramid splat bomb shape)
+    const bombGeo = new THREE.ConeGeometry(0.36, 0.52, 4);
+    const bombMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.15 });
+    this.bombInstanced = new THREE.InstancedMesh(bombGeo, bombMat, MAX_BOMBS);
+    this.bombInstanced.frustumCulled = false;
+    this.bombInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.bombInstanced);
+
+    for (let i = 0; i < MAX_BOMBS; i++) {
+      this.bombs.push({
+        id: 0,
+        ownerId: '',
+        team: 'orange',
+        x: 0,
+        y: -50,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        fuse: 0,
+        active: false,
+      });
+      _mat4.makeScale(0, 0, 0);
+      this.bombInstanced.setMatrixAt(i, _mat4);
+      this.bombInstanced.setColorAt(i, _color.setHex(0xffffff));
+    }
+
+    const partGeo = new THREE.SphereGeometry(0.18, 6, 6);
+    const partMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.05 });
+    this.partInstanced = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES);
+    this.partInstanced.frustumCulled = false;
+    this.partInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.partInstanced);
+
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: -50,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 0.4,
+        scale: 1,
+        team: 'orange',
+      });
+      _mat4.makeScale(0, 0, 0);
+      this.partInstanced.setMatrixAt(i, _mat4);
+      this.partInstanced.setColorAt(i, _color.setHex(0xffffff));
+    }
+  }
+
+  loadStage(stageId: StageId): void {
+    const nextStage = getStageSpec(stageId);
+    if (!this.isWaitingRoomMap && nextStage.id === this.currentStage.id) return;
+    this.loadStageSpec(nextStage, false);
+  }
+
+  private loadStageSpec(nextStage: StageSpec, waitingRoomFlag: boolean): void {
+    if (this.isWaitingRoomMap === waitingRoomFlag && this.currentStage === nextStage) return;
+
+    this.campus.dispose();
+    this.isWaitingRoomMap = waitingRoomFlag;
+    this.currentStage = nextStage;
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.campus = buildStageEnvironment(
+      this.scene,
+      this.currentStage,
+      maxAniso,
+      !this.isSoftwareGl,
+    );
+    this.turf.configureForStage(this.currentStage);
+    this.redrawTurfCanvasFromGrid();
+  }
+
+  private clearEntities(): void {
+    for (const rig of this.rigs.values()) {
+      this.scene.remove(rig.root);
+      rig.dispose();
+    }
+    this.rigs.clear();
+    this.players.clear();
+    for (const p of this.projectiles) p.active = false;
+    for (const b of this.bombs) b.active = false;
+    for (const pt of this.particles) pt.active = false;
+  }
+
+  private clearShowcase(): void {
+    if (this.showcase) {
+      this.scene.remove(this.showcase.root);
+      this.showcase.dispose();
+      this.showcase = null;
+    }
+  }
+
+  enterTitle(): void {
+    this.clearShowcase();
+    this.clearEntities();
+    this.loadStageSpec(getStageSpec('chuo_courtyard'), false);
+    this.setPhase('title');
+  }
+
+  enterWeaponSelect(weapon: WeaponId, team: TeamId = 'orange'): void {
+    this.clearEntities();
+    this.loadStageSpec(WAITING_CLASSROOM_STAGE, true);
+    if (!this.showcase) {
+      this.showcase = createFloatingWeaponShowcase(weapon, team);
+      this.showcase.root.position.set(-7.5, 2.35, 0);
+      this.scene.add(this.showcase.root);
+    } else {
+      this.showcase.setWeapon(weapon, team);
+    }
+    this.camPosCurrent.set(-3.8, 2.55, 2.8);
+    this.camTargetCurrent.set(-7.5, 2.25, 0);
+    this.camera.position.copy(this.camPosCurrent);
+    this.camera.lookAt(this.camTargetCurrent);
+    this.setPhase('weapon_select');
+  }
+
+  updateShowcaseWeapon(weapon: WeaponId, team: TeamId = 'orange'): void {
+    this.showcase?.setWeapon(weapon, team);
+  }
+
+  enterWaitingRoom(localId: string, roster: RosterMember[]): void {
+    this.clearShowcase();
+    this.clearEntities();
+    this.loadStageSpec(WAITING_CLASSROOM_STAGE, true);
+
+    this.localPlayerId = localId;
+    this.winner = null;
+    this.countdownTimer = 0;
+    this.hitstopTimer = 0;
+    this.cameraTrauma = 0;
+    this.fireCooldown = 0;
+    this.rollerTrailTimer = 0;
+    this.killFeed = [];
+    this.cpuFireCooldowns.clear();
+    this.clearHeldInputs();
+
+    this.turf.reset(this.currentStage);
+    this.redrawTurfCanvasFromGrid();
+
+    let orangeSlot = 0;
+    let cyanSlot = 0;
+    let cpuIdx = 0;
+
+    for (const member of roster) {
+      const slot = member.team === 'orange' ? orangeSlot++ : cyanSlot++;
+      const spawn = getTeamSpawnPoint(this.currentStage, member.team, slot);
+      const isSelf = member.id === localId;
+      const p: PlayerState = {
+        id: member.id,
+        name: member.name,
+        team: member.team,
+        weapon: member.weapon || 'pen_shooter',
+        isCpu: member.isCpu,
+        cpuPersona: member.isCpu ? getCpuPersonaForIndex(cpuIdx++) : undefined,
+        x: spawn.x,
+        y: 0,
+        z: spawn.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        grounded: true,
+        coyoteTimer: 0.1,
+        yaw: spawn.yaw,
+        pitch: 0.06,
+        hp: PLAYER_MAX_HP,
+        maxHp: PLAYER_MAX_HP,
+        ink: PLAYER_MAX_INK,
+        maxInk: PLAYER_MAX_INK,
+        specialCharge: 0,
+        specialActiveTimer: 0,
+        submerging: false,
+        shooting: false,
+        alive: true,
+        respawnTimer: 0,
+        invulnTimer: 0,
+        hitFlashTimer: 0,
+        paintedCells: 0,
+        splats: 0,
+        joinedAt: member.joinedAt,
+      };
+      this.players.set(p.id, p);
+
+      const rig = createCharacterRig(
+        p.team,
+        p.name,
+        p.weapon,
+        isSelf,
+        !this.isSoftwareGl,
+        this.shadowTexture,
+      );
+      rig.root.position.set(p.x, p.y, p.z);
+      rig.root.rotation.y = p.yaw;
+      this.scene.add(rig.root);
+      this.rigs.set(p.id, rig);
+
+      if (isSelf) {
+        this.cameraYaw = spawn.yaw;
+        this.cameraPitch = 0.06;
+        this.camPosCurrent.set(
+          p.x + Math.sin(this.cameraYaw) * 6.5,
+          4.0,
+          p.z + Math.cos(this.cameraYaw) * 6.5,
+        );
+        this.camTargetCurrent.set(p.x + 5, 1.6, p.z);
+      }
+    }
+
+    this.setPhase('waiting_room');
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+
+    const dom = this.renderer.domElement;
+    dom.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('mousemove', this.onMouseMove);
+    dom.addEventListener('contextmenu', this.onContextMenu);
+    dom.addEventListener('touchstart', this.onTouchStart, { passive: false });
+    dom.addEventListener('touchmove', this.onTouchMove, { passive: false });
+    dom.addEventListener('touchend', this.onTouchEnd);
+  }
+
+  private onResize = () => {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = w / Math.max(1, h);
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private isTypingInInput(): boolean {
+    const el = document.activeElement;
+    return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+  }
+
+  private onPointerLockChange = () => {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    if (!this.pointerLocked) {
+      this.mouseLeftHeld = false;
+      this.mouseRightHeld = false;
+      this.isDraggingLook = false;
+    }
+    this.emitHudNow();
+  };
+
+  requestPointerLock(): void {
+    const dom = this.renderer.domElement;
+    if (document.pointerLockElement === dom) return;
+    try {
+      const maybePromise = dom.requestPointerLock?.() as unknown as Promise<void> | undefined;
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {});
+      }
+    } catch {
+      // Browser/iframe declined pointer lock; drag-look fallback stays active
+    }
+  }
+
+  private isInteractivePhase(): boolean {
+    return this.phase === 'playing' || this.phase === 'waiting_room';
+  }
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    if (this.isTypingInInput()) return;
+    if ((e.code === 'Escape' || e.code === 'Tab') && this.pointerLocked) {
+      e.preventDefault();
+      document.exitPointerLock?.();
+      return;
+    }
+    this.keysHeld.add(e.code);
+
+    if (this.isInteractivePhase()) {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        this.jumpQueued = true;
+      } else if (e.code === 'KeyE') {
+        this.bombQueued = true;
+      } else if (e.code === 'KeyR' || e.code === 'KeyQ') {
+        this.specialQueued = true;
+      } else if (e.code === 'KeyC') {
+        this.triggerNice();
+      }
+    }
+
+    if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (this.phase === 'playing' && !this.pointerLocked) {
+        this.setPhase('paused');
+      } else if (this.phase === 'paused') {
+        this.setPhase('playing');
+      }
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keysHeld.delete(e.code);
+  };
+
+  private onWindowBlur = () => {
+    this.clearHeldInputs();
+  };
+
+  private onVisibilityChange = () => {
+    if (document.hidden) {
+      this.clearHeldInputs();
+    }
+  };
+
+  clearHeldInputs(): void {
+    this.keysHeld.clear();
+    this.jumpQueued = false;
+    this.bombQueued = false;
+    this.specialQueued = false;
+    this.mouseLeftHeld = false;
+    this.mouseRightHeld = false;
+    this.touchShootHeld = false;
+    this.touchSubmergeHeld = false;
+    this.isDraggingLook = false;
+    this.joyVec.x = 0;
+    this.joyVec.y = 0;
+  }
+
+  private onContextMenu = (e: MouseEvent) => {
+    if (this.isInteractivePhase()) e.preventDefault();
+  };
+
+  private onMouseDown = (e: MouseEvent) => {
+    if (!this.isInteractivePhase()) return;
+    const isTouchOnly =
+      'ontouchstart' in window && navigator.maxTouchPoints > 0 && window.innerWidth < 900;
+    if (shouldRequestPointerLockOnMouseDown(this.phase, e.button, isTouchOnly)) {
+      this.requestPointerLock();
+    }
+    if (e.button === 0) {
+      this.mouseLeftHeld = true;
+      this.isDraggingLook = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    } else if (e.button === 2) {
+      this.mouseRightHeld = true;
+    }
+  };
+
+  private onMouseUp = (e: MouseEvent) => {
+    if (e.button === 0) {
+      this.mouseLeftHeld = false;
+      this.isDraggingLook = false;
+    } else if (e.button === 2) {
+      this.mouseRightHeld = false;
+    }
+  };
+
+  private onMouseMove = (e: MouseEvent) => {
+    if (!this.isInteractivePhase()) return;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      const next = applyMouseLookDelta(this.cameraYaw, this.cameraPitch, e.movementX, e.movementY, 0.0026, 0.0022);
+      this.cameraYaw = next.yaw;
+      this.cameraPitch = next.pitch;
+      return;
+    }
+    if (this.isDraggingLook) {
+      const dx = this.lastPointerX ? e.clientX - this.lastPointerX : e.movementX;
+      const dy = this.lastPointerY ? e.clientY - this.lastPointerY : e.movementY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+      if (Math.abs(dx) < 160 && Math.abs(dy) < 160) {
+        const next = applyMouseLookDelta(this.cameraYaw, this.cameraPitch, dx, dy, 0.0032, 0.0022);
+        this.cameraYaw = next.yaw;
+        this.cameraPitch = next.pitch;
+      }
+    }
+  };
+
+  private onTouchStart = (e: TouchEvent) => {
+    if (!this.isInteractivePhase()) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (this.lookTouchId === null) {
+        this.lookTouchId = t.identifier;
+        this.lastPointerX = t.clientX;
+        this.lastPointerY = t.clientY;
+      }
+    }
+  };
+
+  private onTouchMove = (e: TouchEvent) => {
+    if (!this.isInteractivePhase() || this.lookTouchId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier === this.lookTouchId) {
+        const dx = t.clientX - this.lastPointerX;
+        const dy = t.clientY - this.lastPointerY;
+        this.lastPointerX = t.clientX;
+        this.lastPointerY = t.clientY;
+        const next = applyMouseLookDelta(this.cameraYaw, this.cameraPitch, dx, dy, 0.005, 0.003);
+        this.cameraYaw = next.yaw;
+        this.cameraPitch = next.pitch;
+      }
+    }
+  };
+
+  private onTouchEnd = (e: TouchEvent) => {
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === this.lookTouchId) {
+        this.lookTouchId = null;
+      }
+    }
+  };
+
+  // External controls (mobile + HUD buttons)
+  setVirtualJoystick(x: number, y: number): void {
+    this.joyVec.x = x;
+    this.joyVec.y = y;
+  }
+
+  setTouchShoot(held: boolean): void {
+    this.touchShootHeld = held;
+  }
+
+  setTouchSubmerge(held: boolean): void {
+    this.touchSubmergeHeld = held;
+  }
+
+  triggerJump(): void {
+    if (this.isInteractivePhase()) this.jumpQueued = true;
+  }
+
+  triggerBomb(): void {
+    if (this.isInteractivePhase()) this.bombQueued = true;
+  }
+
+  triggerSpecial(): void {
+    if (this.isInteractivePhase()) this.specialQueued = true;
+  }
+
+  triggerNice(): void {
+    if (!this.isInteractivePhase()) return;
+    const local = this.players.get(this.localPlayerId);
+    if (!local) return;
+    soundEngine.playNice();
+    this.network.sendChat('ナイス！');
+    if (this.network.mode !== 'solo') {
+      this.network.sendPacket({
+        type: 'nice_event',
+        senderId: local.id,
+        senderName: local.name,
+        team: local.team,
+      });
+    }
+  }
+
+  setPhase(next: GamePhase): void {
+    this.phase = next;
+    document.body.dataset.state = next;
+    if (next !== 'playing' && next !== 'waiting_room') {
+      this.clearHeldInputs();
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    } else {
+      if (document.activeElement instanceof HTMLElement && !(document.activeElement instanceof HTMLInputElement)) {
+        document.activeElement.blur();
+      }
+    }
+    this.onPhaseChange(next);
+    this.emitHudNow();
+  }
+
+  startMatch(
+    localId: string,
+    stageId: StageId,
+    roster: RosterMember[],
+    durationSec: number,
+    initialTimeRemaining: number,
+    turfSnapshot?: Uint8Array,
+    skipCountdown = false,
+  ): void {
+    this.clearShowcase();
+    this.loadStageSpec(getStageSpec(stageId), false);
+
+    this.localPlayerId = localId;
+    this.winner = null;
+    this.timeRemaining = initialTimeRemaining || durationSec;
+    this.matchElapsed = 0;
+    this.countdownTimer = skipCountdown || Boolean(turfSnapshot) ? 0 : 4.2;
+    this.hitstopTimer = 0;
+    this.cameraTrauma = 0;
+    this.fireCooldown = 0;
+    this.rollerTrailTimer = 0;
+    this.killFeed = [];
+    this.cpuFireCooldowns.clear();
+    this.clearHeldInputs();
+
+    for (const rig of this.rigs.values()) {
+      this.scene.remove(rig.root);
+      rig.dispose();
+    }
+    this.rigs.clear();
+    this.players.clear();
+
+    for (const p of this.projectiles) p.active = false;
+    for (const b of this.bombs) b.active = false;
+    for (const pt of this.particles) pt.active = false;
+
+    if (turfSnapshot && turfSnapshot.length === this.turf.cells.length) {
+      this.turf.applySnapshot(turfSnapshot);
+    } else {
+      this.turf.reset(this.currentStage);
+    }
+    this.redrawTurfCanvasFromGrid();
+
+    let orangeSlot = 0;
+    let cyanSlot = 0;
+    let cpuIdx = 0;
+
+    for (const member of roster) {
+      const slot = member.team === 'orange' ? orangeSlot++ : cyanSlot++;
+      const spawn = getTeamSpawnPoint(this.currentStage, member.team, slot);
+      const isSelf = member.id === localId;
+      const p: PlayerState = {
+        id: member.id,
+        name: member.name,
+        team: member.team,
+        weapon: member.weapon || 'pen_shooter',
+        isCpu: member.isCpu,
+        cpuPersona: member.isCpu ? getCpuPersonaForIndex(cpuIdx++) : undefined,
+        x: spawn.x,
+        y: 0,
+        z: spawn.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        grounded: true,
+        coyoteTimer: 0.1,
+        yaw: spawn.yaw,
+        pitch: 0.06,
+        hp: PLAYER_MAX_HP,
+        maxHp: PLAYER_MAX_HP,
+        ink: PLAYER_MAX_INK,
+        maxInk: PLAYER_MAX_INK,
+        specialCharge: 0,
+        specialActiveTimer: 0,
+        submerging: false,
+        shooting: false,
+        alive: true,
+        respawnTimer: 0,
+        invulnTimer: 1.5,
+        hitFlashTimer: 0,
+        paintedCells: 0,
+        splats: 0,
+        joinedAt: member.joinedAt,
+      };
+      this.players.set(p.id, p);
+
+      const rig = createCharacterRig(
+        p.team,
+        p.name,
+        p.weapon,
+        isSelf,
+        !this.isSoftwareGl,
+        this.shadowTexture,
+      );
+      rig.root.position.set(p.x, p.y, p.z);
+      rig.root.rotation.y = p.yaw;
+      this.scene.add(rig.root);
+      this.rigs.set(p.id, rig);
+
+      if (isSelf) {
+        this.cameraYaw = spawn.yaw;
+        this.cameraPitch = 0.08;
+        this.camPosCurrent.set(
+          p.x + Math.sin(this.cameraYaw) * 6.5,
+          4.2,
+          p.z + Math.cos(this.cameraYaw) * 6.5,
+        );
+        this.camTargetCurrent.set(p.x, 1.5, p.z);
+      }
+    }
+
+    this.setPhase('playing');
+    soundEngine.playMatchStart();
+  }
+
+  syncRosterDuringMatch(roster: RosterMember[]): void {
+    const activeIds = new Set(roster.map((r) => r.id));
+    for (const [id, rig] of this.rigs.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(rig.root);
+        rig.dispose();
+        this.rigs.delete(id);
+        this.players.delete(id);
+      }
+    }
+
+    let cpuIdx = 0;
+    for (const member of roster) {
+      const existing = this.players.get(member.id);
+      if (existing) {
+        if (member.weapon && existing.weapon !== member.weapon) {
+          existing.weapon = member.weapon;
+          this.rigs.get(member.id)?.setWeapon(member.weapon);
+        }
+      } else {
+        const spawn = getTeamSpawnPoint(this.currentStage, member.team, 0);
+        const p: PlayerState = {
+          id: member.id,
+          name: member.name,
+          team: member.team,
+          weapon: member.weapon || 'pen_shooter',
+          isCpu: member.isCpu,
+          cpuPersona: member.isCpu ? getCpuPersonaForIndex(cpuIdx) : undefined,
+          x: spawn.x,
+          y: 0,
+          z: spawn.z,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          grounded: true,
+          coyoteTimer: 0.1,
+          yaw: spawn.yaw,
+          pitch: 0.06,
+          hp: PLAYER_MAX_HP,
+          maxHp: PLAYER_MAX_HP,
+          ink: PLAYER_MAX_INK,
+          maxInk: PLAYER_MAX_INK,
+          specialCharge: 0,
+          specialActiveTimer: 0,
+          submerging: false,
+          shooting: false,
+          alive: true,
+          respawnTimer: 0,
+          invulnTimer: 1.5,
+          hitFlashTimer: 0,
+          paintedCells: 0,
+          splats: 0,
+          joinedAt: member.joinedAt,
+        };
+        this.players.set(p.id, p);
+        const rig = createCharacterRig(
+          p.team,
+          p.name,
+          p.weapon,
+          p.id === this.localPlayerId,
+          !this.isSoftwareGl,
+          this.shadowTexture,
+        );
+        this.scene.add(rig.root);
+        this.rigs.set(p.id, rig);
+      }
+      if (member.isCpu) cpuIdx++;
+    }
+  }
+
+  handleRemotePacket(pkt: NetPacket): void {
+    if (pkt.type === 'player_state') {
+      if (pkt.id === this.localPlayerId) return;
+      const p = this.players.get(pkt.id);
+      if (!p) return;
+      p.x = pkt.x;
+      p.y = pkt.y ?? 0;
+      p.z = pkt.z;
+      p.vx = pkt.vx;
+      p.vy = pkt.vy ?? 0;
+      p.vz = pkt.vz;
+      p.yaw = pkt.yaw;
+      p.pitch = pkt.pitch;
+      p.hp = pkt.hp;
+      p.ink = pkt.ink;
+      if (pkt.weapon && p.weapon !== pkt.weapon) {
+        p.weapon = pkt.weapon;
+        this.rigs.get(p.id)?.setWeapon(pkt.weapon);
+      }
+      p.specialActiveTimer = pkt.specialActive ? 0.5 : 0;
+      p.submerging = pkt.submerging;
+      p.shooting = pkt.shooting;
+      p.alive = pkt.alive;
+      p.splats = pkt.splats;
+      p.paintedCells = pkt.paintedCells;
+    } else if (pkt.type === 'shoot_event') {
+      if (pkt.id === this.localPlayerId) return;
+      this.spawnProjectile(
+        pkt.id,
+        pkt.team,
+        pkt.x,
+        pkt.y,
+        pkt.z,
+        pkt.vx,
+        pkt.vy,
+        pkt.vz,
+        pkt.paintRadius,
+        pkt.damage,
+        pkt.gravity,
+        pkt.life,
+      );
+    } else if (pkt.type === 'bomb_event') {
+      if (pkt.ownerId === this.localPlayerId) return;
+      this.spawnBomb(pkt.ownerId, pkt.team, pkt.x, pkt.y, pkt.z, pkt.vx, pkt.vy, pkt.vz);
+    } else if (pkt.type === 'special_event') {
+      const p = this.players.get(pkt.id);
+      if (p) {
+        this.spawnBurst(p.x, p.y + 1.4, p.z, pkt.team, 18);
+      }
+    } else if (pkt.type === 'nice_event') {
+      soundEngine.playNice();
+    } else if (pkt.type === 'paint_event') {
+      this.applySplat(pkt.x, pkt.z, pkt.radius, pkt.team);
+    } else if (pkt.type === 'damage_event') {
+      const target = this.players.get(pkt.targetId);
+      if (target && target.id === this.localPlayerId && target.alive && target.invulnTimer <= 0) {
+        this.damagePlayer(target, pkt.amount, pkt.attackerId);
+      }
+    } else if (pkt.type === 'timer_sync') {
+      if (!this.network.isHost) {
+        this.timeRemaining = pkt.timeRemaining;
+      }
+    } else if (pkt.type === 'turf_sync') {
+      if (!this.network.isHost) {
+        this.turf.applySnapshot(new Uint8Array(pkt.cells));
+        this.redrawTurfCanvasFromGrid();
+      }
+    } else if (pkt.type === 'match_end') {
+      if (!this.network.isHost && this.phase === 'playing') {
+        this.finishMatch();
+      }
+    }
+  }
+
+  private startLoop(): void {
+    this.lastTickMs = performance.now();
+    const tick = () => {
+      if (this.disposed) return;
+      const now = performance.now();
+      const rawDt = (now - this.lastTickMs) / 1000;
+      this.lastTickMs = now;
+      const dt = Math.min(Math.max(0, rawDt), 0.05);
+      const realDt = Math.min(Math.max(0, rawDt), 0.25);
+      this.update(dt, realDt);
+      this.renderer.render(this.scene, this.camera);
+
+      if (this.isSoftwareGl) {
+        this.afterDraw(tick);
+      } else {
+        this.frameId = requestAnimationFrame(tick);
+      }
+    };
+    this.frameId = requestAnimationFrame(tick);
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private update(dt: number, realDt = dt): void {
+    const nowSec = performance.now() / 1000;
+
+    if (this.phase === 'title') {
+      const t = nowSec * 0.22;
+      const orbitR = this.currentStage.id === 'mega_campus' ? 24 : 16.5;
+      const orbitZ = this.currentStage.id === 'mega_campus' ? 18 : 12.5;
+      const desiredX = Math.cos(t) * orbitR;
+      const desiredZ = Math.sin(t) * orbitZ;
+      _vec3A.set(desiredX, 11.8 + Math.sin(t * 1.4) * 1.5, desiredZ);
+      this.camPosCurrent.lerp(_vec3A, 1 - Math.exp(-3 * dt));
+      _vec3B.set(3, 2.2, 0);
+      this.camTargetCurrent.lerp(_vec3B, 1 - Math.exp(-4 * dt));
+      this.camera.position.copy(this.camPosCurrent);
+      this.camera.lookAt(this.camTargetCurrent);
+      return;
+    }
+
+    if (this.phase === 'weapon_select') {
+      this.showcase?.update(nowSec);
+      const swayX = -3.8 + Math.sin(nowSec * 0.45) * 0.45;
+      const swayZ = 2.8 + Math.cos(nowSec * 0.35) * 0.25;
+      _vec3A.set(swayX, 2.55, swayZ);
+      this.camPosCurrent.lerp(_vec3A, 1 - Math.exp(-4 * dt));
+      _vec3B.set(-7.5, 2.25, 0);
+      this.camTargetCurrent.lerp(_vec3B, 1 - Math.exp(-5 * dt));
+      this.camera.position.copy(this.camPosCurrent);
+      this.camera.lookAt(this.camTargetCurrent);
+      return;
+    }
+
+    if (this.phase !== 'playing' && this.phase !== 'waiting_room') {
+      return;
+    }
+
+    // Expire old killfeed entries
+    const nowMs = Date.now();
+    if (this.killFeed.length > 0 && nowMs - this.killFeed[0].createdAt > 5000) {
+      this.killFeed = this.killFeed.filter((k) => nowMs - k.createdAt <= 5000);
+    }
+
+    // Intro Team Color + 3-2-1-GO! countdown (wall-clock paced)
+    if (this.phase === 'playing' && this.countdownTimer > 0) {
+      this.countdownTimer = Math.max(0, this.countdownTimer - realDt);
+      this.updateCharacterRigs(dt, nowSec);
+      this.updateCamera(dt);
+      if (nowSec - this.lastHudEmit > 0.05) {
+        this.lastHudEmit = nowSec;
+        this.emitHudNow();
+      }
+      return;
+    }
+
+    this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 1.8);
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      this.updateCamera(dt);
+      return;
+    }
+
+    // Match timer (authoritative on host / solo during active 'playing' phase only)
+    if (this.phase === 'playing') {
+      this.matchElapsed += dt;
+      if (this.network.isHost || this.network.mode === 'solo') {
+        this.timeRemaining = Math.max(0, this.timeRemaining - dt);
+        if (this.network.mode !== 'solo') {
+          if (nowSec - this.lastTimerBroadcast > 1.0) {
+            this.lastTimerBroadcast = nowSec;
+            this.network.sendPacket({ type: 'timer_sync', timeRemaining: this.timeRemaining });
+          }
+          if (nowSec - this.lastTurfBroadcast > 3.5) {
+            this.lastTurfBroadcast = nowSec;
+            this.network.sendPacket({ type: 'turf_sync', cells: Array.from(this.turf.cells) });
+          }
+        }
+        if (this.timeRemaining <= 0) {
+          if (this.network.mode !== 'solo') {
+            const stats = this.turf.getStats();
+            this.network.sendPacket({
+              type: 'match_end',
+              orangeCells: stats.orangeCells,
+              cyanCells: stats.cyanCells,
+            });
+          }
+          this.finishMatch();
+          return;
+        }
+      }
+    }
+
+    // 1. Update Local Player
+    const local = this.players.get(this.localPlayerId);
+    if (local) {
+      this.stepLocalPlayer(local, dt, nowSec);
+    }
+
+    // 2. Update CPUs (Host / Solo only, active during battle; peaceful idle in waiting_room)
+    if (this.phase === 'playing' && (this.network.isHost || this.network.mode === 'solo')) {
+      const allArr = Array.from(this.players.values());
+      for (const p of allArr) {
+        if (!p.isCpu) continue;
+        this.stepCpuPlayer(p, allArr, dt);
+      }
+    }
+
+    // 3. Step Projectiles, Bombs & Particles
+    this.stepProjectiles(dt);
+    this.stepBombs(dt);
+    this.stepParticles(dt);
+
+    // 4. Sync Character Visual Rigs
+    this.updateCharacterRigs(dt, nowSec);
+
+    // 5. Flush turf canvas updates
+    if (this.turfDirty) {
+      this.campus.turfTexture.needsUpdate = true;
+      this.turfDirty = false;
+    }
+
+    // 6. Camera follow
+    this.updateCamera(dt);
+
+    // 7. Network state sync (~20Hz)
+    if (this.network.mode !== 'solo' && nowSec - this.lastNetSync > 0.05) {
+      this.lastNetSync = nowSec;
+      if (local) {
+        this.network.sendPacket({
+          type: 'player_state',
+          id: local.id,
+          x: local.x,
+          y: local.y,
+          z: local.z,
+          vx: local.vx,
+          vy: local.vy,
+          vz: local.vz,
+          yaw: local.yaw,
+          pitch: local.pitch,
+          hp: local.hp,
+          ink: local.ink,
+          weapon: local.weapon,
+          specialActive: local.specialActiveTimer > 0,
+          submerging: local.submerging,
+          shooting: local.shooting,
+          alive: local.alive,
+          splats: local.splats,
+          paintedCells: local.paintedCells,
+        });
+      }
+      if (this.phase === 'playing' && this.network.isHost) {
+        for (const p of this.players.values()) {
+          if (!p.isCpu) continue;
+          this.network.sendPacket({
+            type: 'player_state',
+            id: p.id,
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            vx: p.vx,
+            vy: p.vy,
+            vz: p.vz,
+            yaw: p.yaw,
+            pitch: p.pitch,
+            hp: p.hp,
+            ink: p.ink,
+            weapon: p.weapon,
+            specialActive: p.specialActiveTimer > 0,
+            submerging: p.submerging,
+            shooting: p.shooting,
+            alive: p.alive,
+            splats: p.splats,
+            paintedCells: p.paintedCells,
+          });
+        }
+      }
+    }
+
+    // 8. Throttled HUD emission (<= 10Hz)
+    if (nowSec - this.lastHudEmit > 0.1) {
+      this.lastHudEmit = nowSec;
+      this.emitHudNow();
+    }
+  }
+
+  private stepLocalPlayer(local: PlayerState, dt: number, _nowSec: number): void {
+    if (this.keysHeld.has('ArrowLeft')) this.cameraYaw += 2.2 * dt;
+    if (this.keysHeld.has('ArrowRight')) this.cameraYaw -= 2.2 * dt;
+
+    let forward = 0;
+    let strafe = 0;
+    if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) forward += 1;
+    if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) forward -= 1;
+    if (this.keysHeld.has('KeyA')) strafe -= 1;
+    if (this.keysHeld.has('KeyD')) strafe += 1;
+
+    forward -= this.joyVec.y;
+    strafe += this.joyVec.x;
+
+    const sinY = Math.sin(this.cameraYaw);
+    const cosY = Math.cos(this.cameraYaw);
+    const wishX = -sinY * forward + cosY * strafe;
+    const wishZ = -cosY * forward - sinY * strafe;
+
+    const canUseWeapon = this.phase === 'playing' || canFireInWaitingRoom(local.x);
+    const shootHeld =
+      canUseWeapon && (this.mouseLeftHeld || this.keysHeld.has('KeyF') || this.touchShootHeld);
+    const submergeHeld =
+      this.keysHeld.has('ShiftLeft') ||
+      this.keysHeld.has('ShiftRight') ||
+      this.mouseRightHeld ||
+      this.touchSubmergeHeld;
+
+    const wantsJump = this.jumpQueued;
+    this.jumpQueued = false;
+
+    const wantsBomb = canUseWeapon && this.bombQueued;
+    this.bombQueued = false;
+
+    const wantsSpecial = canUseWeapon && this.specialQueued;
+    this.specialQueued = false;
+
+    local.yaw = this.cameraYaw;
+    local.pitch = this.cameraPitch;
+
+    const floorTeam = this.turf.getCellTeamAt(local.x, local.z);
+    const res = stepPlayerState(
+      local,
+      { moveX: wishX, moveZ: wishZ, submergeHeld, shootHeld, jumpJustPressed: wantsJump },
+      floorTeam,
+      dt,
+      this.currentStage,
+    );
+
+    if (this.phase === 'waiting_room') {
+      local.hp = local.maxHp;
+      local.ink = Math.min(local.maxInk, local.ink + 35 * dt);
+    }
+
+    if (res.jumped) {
+      soundEngine.playJump();
+      this.spawnBurst(local.x, local.y + 0.1, local.z, local.team, 6);
+    }
+
+    if (local.submerging !== this.prevSubmerging) {
+      this.prevSubmerging = local.submerging;
+      if (local.alive) soundEngine.playSubmerge(local.submerging);
+    }
+
+    if (res.diedFromInk) {
+      soundEngine.playKo();
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.55);
+      this.spawnBurst(local.x, local.y + 0.8, local.z, local.team === 'orange' ? 'cyan' : 'orange', 18);
+    }
+
+    // Special Activation (R / Q)
+    if (wantsSpecial && local.alive && local.specialCharge >= 100 && local.specialActiveTimer <= 0) {
+      local.specialCharge = 0;
+      local.specialActiveTimer = 5.0;
+      local.ink = local.maxInk;
+      soundEngine.playSpecial();
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.25);
+      this.spawnBurst(local.x, local.y + 1.4, local.z, local.team, 22);
+      if (this.network.mode !== 'solo') {
+        this.network.sendPacket({ type: 'special_event', id: local.id, team: local.team });
+      }
+    }
+
+    // Sub Weapon: Splash Bomb (E)
+    if (wantsBomb && local.alive && !local.submerging && local.ink >= BOMB_INK_COST) {
+      local.ink = Math.max(0, local.ink - BOMB_INK_COST);
+      this.throwBombFromPlayer(local, true);
+    }
+
+    // Main Weapon Fire
+    const spec = getWeaponSpec(local.weapon);
+    const isSpecial = local.specialActiveTimer > 0;
+    if (isSpecial) local.ink = local.maxInk;
+    const effectiveCost = isSpecial ? 0 : spec.inkCost;
+    const effectiveCooldown = isSpecial ? Math.min(0.08, spec.cooldownSec * 0.6) : spec.cooldownSec;
+
+    this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    local.shooting = canUseWeapon && shootHeld && !local.submerging && local.alive && local.ink >= effectiveCost;
+
+    if (local.shooting && this.fireCooldown <= 0) {
+      this.fireCooldown = effectiveCooldown;
+      local.ink = Math.max(0, local.ink - effectiveCost);
+      this.fireFromPlayer(local, true);
+    }
+
+    // Roller continuous ground trail painting while moving + shooting
+    this.rollerTrailTimer = Math.max(0, this.rollerTrailTimer - dt);
+    if (
+      canUseWeapon &&
+      local.shooting &&
+      spec.rollerTrailRadius &&
+      local.y <= 0.35 &&
+      Math.hypot(local.vx, local.vz) > 1.2 &&
+      this.rollerTrailTimer <= 0 &&
+      local.ink >= 1.2
+    ) {
+      this.rollerTrailTimer = 0.085;
+      local.ink = Math.max(0, local.ink - 1.1);
+      const aheadX = THREE.MathUtils.clamp(
+        local.x - sinY * 1.1,
+        -this.currentStage.width * 0.5 + 0.3,
+        this.currentStage.width * 0.5 - 0.3,
+      );
+      const aheadZ = THREE.MathUtils.clamp(
+        local.z - cosY * 1.1,
+        -this.currentStage.depth * 0.5 + 0.3,
+        this.currentStage.depth * 0.5 - 0.3,
+      );
+      const cells = this.applySplat(aheadX, aheadZ, spec.rollerTrailRadius, local.team);
+      local.paintedCells += cells;
+      if (local.specialActiveTimer <= 0) {
+        local.specialCharge = Math.min(100, local.specialCharge + cells * 0.35);
+      }
+      if (this.network.mode !== 'solo') {
+        this.network.sendPacket({
+          type: 'paint_event',
+          x: aheadX,
+          z: aheadZ,
+          radius: spec.rollerTrailRadius,
+          team: local.team,
+        });
+      }
+    }
+  }
+
+  private stepCpuPlayer(cpu: PlayerState, allPlayers: PlayerState[], dt: number): void {
+    const decision = decideCpuAction(cpu, allPlayers, this.turf, this.currentStage, this.matchElapsed);
+    cpu.yaw = decision.yaw;
+    cpu.pitch = decision.pitch;
+
+    const floorTeam = this.turf.getCellTeamAt(cpu.x, cpu.z);
+    stepPlayerState(
+      cpu,
+      {
+        moveX: decision.moveX,
+        moveZ: decision.moveZ,
+        submergeHeld: decision.submerge,
+        shootHeld: decision.shoot,
+        jumpJustPressed: decision.jump,
+      },
+      floorTeam,
+      dt,
+      this.currentStage,
+    );
+
+    const spec = getWeaponSpec(cpu.weapon);
+    const cd = Math.max(0, (this.cpuFireCooldowns.get(cpu.id) ?? 0) - dt);
+    this.cpuFireCooldowns.set(cpu.id, cd);
+    cpu.shooting = decision.shoot && !cpu.submerging && cpu.alive && cpu.ink >= spec.inkCost;
+    if (cpu.shooting && cd <= 0) {
+      this.cpuFireCooldowns.set(cpu.id, spec.cooldownSec * 1.35);
+      cpu.ink = Math.max(0, cpu.ink - spec.inkCost);
+      this.fireFromPlayer(cpu, this.network.mode !== 'solo');
+    }
+
+    // Roller trail for CPU marker_roller
+    if (cpu.shooting && spec.rollerTrailRadius && cpu.y <= 0.35 && Math.hypot(cpu.vx, cpu.vz) > 1.2) {
+      const aheadX = THREE.MathUtils.clamp(
+        cpu.x - Math.sin(cpu.yaw) * 1.0,
+        -this.currentStage.width * 0.5 + 0.3,
+        this.currentStage.width * 0.5 - 0.3,
+      );
+      const aheadZ = THREE.MathUtils.clamp(
+        cpu.z - Math.cos(cpu.yaw) * 1.0,
+        -this.currentStage.depth * 0.5 + 0.3,
+        this.currentStage.depth * 0.5 - 0.3,
+      );
+      const cells = this.applySplat(aheadX, aheadZ, spec.rollerTrailRadius * 0.85, cpu.team);
+      cpu.paintedCells += cells;
+    }
+  }
+
+  private fireFromPlayer(player: PlayerState, broadcastNet: boolean): void {
+    const spec = getWeaponSpec(player.weapon);
+    const isSpecial = player.specialActiveTimer > 0;
+    const sinY = Math.sin(player.yaw);
+    const cosY = Math.cos(player.yaw);
+
+    const count = isSpecial ? Math.max(spec.pellets, 3) : spec.pellets;
+    const sx = player.x - sinY * 0.65 + cosY * 0.25;
+    const sy = player.y + 1.08;
+    const sz = player.z - cosY * 0.65 - sinY * 0.25;
+
+    for (let i = 0; i < count; i++) {
+      const spreadFactor = isSpecial ? Math.max(spec.spread, 0.24) : spec.spread;
+      const fanOffset =
+        count > 1 ? ((i / (count - 1)) - 0.5) * spreadFactor * 1.6 : (Math.random() - 0.5) * spreadFactor;
+      const jitter = (Math.random() - 0.5) * spreadFactor * 0.45;
+      const spreadX = fanOffset + jitter;
+      const spreadY = (Math.random() - 0.5) * 0.05;
+
+      const dirX = -sinY + spreadX * cosY;
+      const dirZ = -cosY - spreadX * sinY;
+      const spd = spec.speed * (isSpecial ? 1.15 : 1);
+      const vy = 3.6 + player.pitch * 12.0 + spreadY * 4 + (player.weapon === 'glue_slosher' ? 3.8 : 0);
+      const vx = dirX * spd;
+      const vz = dirZ * spd;
+      const pRad = isSpecial ? spec.paintRadius * 1.25 : spec.paintRadius;
+      const dmg = isSpecial ? spec.damage * 1.15 : spec.damage;
+
+      this.spawnProjectile(
+        player.id,
+        player.team,
+        sx,
+        sy,
+        sz,
+        vx,
+        vy,
+        vz,
+        pRad,
+        dmg,
+        spec.gravity,
+        spec.lifeSec,
+      );
+
+      if (broadcastNet && this.network.mode !== 'solo') {
+        this.network.sendPacket({
+          type: 'shoot_event',
+          id: player.id,
+          team: player.team,
+          x: sx,
+          y: sy,
+          z: sz,
+          vx,
+          vy,
+          vz,
+          paintRadius: pRad,
+          damage: dmg,
+          gravity: spec.gravity,
+          life: spec.lifeSec,
+        });
+      }
+    }
+
+    if (player.id === this.localPlayerId) {
+      soundEngine.playShot();
+    }
+  }
+
+  private throwBombFromPlayer(player: PlayerState, broadcastNet: boolean): void {
+    const sinY = Math.sin(player.yaw);
+    const cosY = Math.cos(player.yaw);
+    const sx = player.x - sinY * 0.7;
+    const sy = player.y + 1.35;
+    const sz = player.z - cosY * 0.7;
+    const throwSpeed = 16.5;
+    const vx = -sinY * throwSpeed;
+    const vy = 8.2 + player.pitch * 9.0;
+    const vz = -cosY * throwSpeed;
+
+    this.spawnBomb(player.id, player.team, sx, sy, sz, vx, vy, vz);
+    soundEngine.playBombThrow();
+
+    if (broadcastNet && this.network.mode !== 'solo') {
+      this.network.sendPacket({
+        type: 'bomb_event',
+        ownerId: player.id,
+        team: player.team,
+        x: sx,
+        y: sy,
+        z: sz,
+        vx,
+        vy,
+        vz,
+      });
+    }
+  }
+
+  private spawnProjectile(
+    ownerId: string,
+    team: TeamId,
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    paintRadius = 1.55,
+    damage = 24,
+    gravity = 13.5,
+    life = 1.25,
+  ): void {
+    const slot = this.projectiles.find((p) => !p.active) ?? this.projectiles[0];
+    slot.id = this.nextProjId++;
+    slot.ownerId = ownerId;
+    slot.team = team;
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.vz = vz;
+    slot.gravity = gravity;
+    slot.paintRadius = paintRadius;
+    slot.damage = damage;
+    slot.life = life;
+    slot.active = true;
+  }
+
+  private spawnBomb(
+    ownerId: string,
+    team: TeamId,
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+  ): void {
+    const slot = this.bombs.find((b) => !b.active) ?? this.bombs[0];
+    slot.id = this.nextBombId++;
+    slot.ownerId = ownerId;
+    slot.team = team;
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.vx = vx;
+    slot.vy = vy;
+    slot.vz = vz;
+    slot.fuse = 1.05;
+    slot.active = true;
+  }
+
+  private stepProjectiles(dt: number): void {
+    const halfW = this.currentStage.width * 0.5;
+    const halfD = this.currentStage.depth * 0.5;
+
+    for (let i = 0; i < MAX_PROJECTILES; i++) {
+      const p = this.projectiles[i];
+      if (!p.active) {
+        _mat4.makeScale(0, 0, 0);
+        this.projInstanced.setMatrixAt(i, _mat4);
+        continue;
+      }
+
+      p.life -= dt;
+      p.vy -= p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+
+      const allowDamage = canDamagePlayersInPhase(this.phase);
+      let hitSomething = false;
+      for (const target of this.players.values()) {
+        if (!target.alive || target.team === p.team || target.invulnTimer > 0) continue;
+        if (target.id === p.ownerId) continue;
+        const targetHeight = target.submerging ? 0.6 : 1.6;
+        const dx = p.x - target.x;
+        const dz = p.z - target.z;
+        if (
+          dx * dx + dz * dz < 0.75 * 0.75 &&
+          p.y >= target.y &&
+          p.y <= target.y + targetHeight
+        ) {
+          hitSomething = true;
+          this.spawnBurst(p.x, p.y, p.z, p.team, 6);
+          if (!allowDamage) {
+            break;
+          }
+          if (p.ownerId === this.localPlayerId) {
+            soundEngine.playHit();
+          }
+          if (
+            target.id === this.localPlayerId ||
+            (target.isCpu && (this.network.isHost || this.network.mode === 'solo'))
+          ) {
+            this.damagePlayer(target, p.damage, p.ownerId);
+          } else if (p.ownerId === this.localPlayerId && this.network.mode !== 'solo') {
+            this.network.sendPacket({
+              type: 'damage_event',
+              targetId: target.id,
+              attackerId: p.ownerId,
+              amount: p.damage,
+            });
+          }
+          break;
+        }
+      }
+
+      if (
+        !hitSomething &&
+        (p.y <= 0.1 ||
+          Math.abs(p.x) > halfW ||
+          Math.abs(p.z) > halfD ||
+          isPointBlockedByObstacle(p.x, p.y, p.z, this.currentStage.obstacles))
+      ) {
+        hitSomething = true;
+        const clampedX = THREE.MathUtils.clamp(p.x, -halfW + 0.2, halfW - 0.2);
+        const clampedZ = THREE.MathUtils.clamp(p.z, -halfD + 0.2, halfD - 0.2);
+        const cells = this.applySplat(clampedX, clampedZ, p.paintRadius, p.team);
+        const owner = this.players.get(p.ownerId);
+        if (owner) {
+          owner.paintedCells += cells;
+          if (owner.specialActiveTimer <= 0) {
+            owner.specialCharge = Math.min(100, owner.specialCharge + cells * 0.35);
+          }
+        }
+        this.spawnBurst(clampedX, Math.max(0.2, p.y), clampedZ, p.team, 5);
+        if (p.ownerId === this.localPlayerId) {
+          soundEngine.playSplatLand();
+          if (this.network.mode !== 'solo') {
+            this.network.sendPacket({
+              type: 'paint_event',
+              x: clampedX,
+              z: clampedZ,
+              radius: p.paintRadius,
+              team: p.team,
+            });
+          }
+        }
+      }
+
+      if (hitSomething || p.life <= 0) {
+        p.active = false;
+        _mat4.makeScale(0, 0, 0);
+        this.projInstanced.setMatrixAt(i, _mat4);
+      } else {
+        _vec3A.set(p.x, p.y, p.z);
+        _scale.set(1, 0.9, 1);
+        _mat4.compose(_vec3A, _quat.identity(), _scale);
+        this.projInstanced.setMatrixAt(i, _mat4);
+        this.projInstanced.setColorAt(i, _color.setHex(TEAM_COLORS[p.team].num));
+      }
+    }
+    this.projInstanced.instanceMatrix.needsUpdate = true;
+    if (this.projInstanced.instanceColor) this.projInstanced.instanceColor.needsUpdate = true;
+  }
+
+  private stepBombs(dt: number): void {
+    const halfW = this.currentStage.width * 0.5;
+    const halfD = this.currentStage.depth * 0.5;
+
+    for (let i = 0; i < MAX_BOMBS; i++) {
+      const b = this.bombs[i];
+      if (!b.active) {
+        _mat4.makeScale(0, 0, 0);
+        this.bombInstanced.setMatrixAt(i, _mat4);
+        continue;
+      }
+
+      b.fuse -= dt;
+      b.vy -= 21 * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.z += b.vz * dt;
+
+      if (b.y <= 0.25) {
+        b.y = 0.25;
+        b.vx *= 0.45;
+        b.vz *= 0.45;
+        b.vy = Math.abs(b.vy) * 0.25;
+      }
+
+      b.x = THREE.MathUtils.clamp(b.x, -halfW + 0.4, halfW - 0.4);
+      b.z = THREE.MathUtils.clamp(b.z, -halfD + 0.4, halfD - 0.4);
+
+      if (b.fuse <= 0) {
+        b.active = false;
+        _mat4.makeScale(0, 0, 0);
+        this.bombInstanced.setMatrixAt(i, _mat4);
+
+        const cells = this.applySplat(b.x, b.z, 3.6, b.team);
+        const owner = this.players.get(b.ownerId);
+        if (owner) {
+          owner.paintedCells += cells;
+          if (owner.specialActiveTimer <= 0) {
+            owner.specialCharge = Math.min(100, owner.specialCharge + cells * 0.4 + 6);
+          }
+        }
+        this.spawnBurst(b.x, 0.8, b.z, b.team, 24);
+        soundEngine.playBombExplode();
+        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.26);
+
+        // Splash damage in radius (disabled in waiting_room practice zone)
+        if (canDamagePlayersInPhase(this.phase)) {
+          for (const target of this.players.values()) {
+            if (!target.alive || target.team === b.team || target.invulnTimer > 0) continue;
+            const dist = Math.hypot(target.x - b.x, target.z - b.z);
+            if (dist < 3.8) {
+              const dmg = dist < 1.8 ? 85 : 55;
+              if (
+                target.id === this.localPlayerId ||
+                (target.isCpu && (this.network.isHost || this.network.mode === 'solo'))
+              ) {
+                this.damagePlayer(target, dmg, b.ownerId);
+              } else if (b.ownerId === this.localPlayerId && this.network.mode !== 'solo') {
+                this.network.sendPacket({
+                  type: 'damage_event',
+                  targetId: target.id,
+                  attackerId: b.ownerId,
+                  amount: dmg,
+                });
+              }
+            }
+          }
+        }
+
+        if (b.ownerId === this.localPlayerId && this.network.mode !== 'solo') {
+          this.network.sendPacket({
+            type: 'paint_event',
+            x: b.x,
+            z: b.z,
+            radius: 3.6,
+            team: b.team,
+          });
+        }
+      } else {
+        const pulse = b.fuse < 0.35 ? 1.25 : 1.0;
+        _vec3A.set(b.x, b.y, b.z);
+        _scale.set(pulse, pulse, pulse);
+        _mat4.compose(_vec3A, _quat.identity(), _scale);
+        this.bombInstanced.setMatrixAt(i, _mat4);
+        this.bombInstanced.setColorAt(i, _color.setHex(TEAM_COLORS[b.team].num));
+      }
+    }
+    this.bombInstanced.instanceMatrix.needsUpdate = true;
+    if (this.bombInstanced.instanceColor) this.bombInstanced.instanceColor.needsUpdate = true;
+  }
+
+  private damagePlayer(target: PlayerState, amount: number, attackerId: string): void {
+    if (!canDamagePlayersInPhase(this.phase)) return;
+    if (!target.alive || target.invulnTimer > 0) return;
+    target.hp = Math.max(0, target.hp - amount);
+    target.hitFlashTimer = 0.08;
+    if (target.id === this.localPlayerId) {
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.28);
+    }
+
+    if (target.hp <= 0) {
+      target.alive = false;
+      target.respawnTimer = 2.6;
+      target.submerging = false;
+      target.shooting = false;
+      const attacker = this.players.get(attackerId);
+      if (attacker) {
+        attacker.splats += 1;
+        if (attacker.specialActiveTimer <= 0) {
+          attacker.specialCharge = Math.min(100, attacker.specialCharge + 18);
+        }
+        this.applySplat(target.x, target.z, 2.7, attacker.team);
+        this.killFeed.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          attackerName: attacker.name,
+          attackerTeam: attacker.team,
+          victimName: target.name,
+          victimTeam: target.team,
+          weaponName: getWeaponSpec(attacker.weapon).name,
+          createdAt: Date.now(),
+        });
+        if (this.killFeed.length > 4) this.killFeed.shift();
+
+        if (this.network.mode !== 'solo') {
+          this.network.sendPacket({
+            type: 'paint_event',
+            x: target.x,
+            z: target.z,
+            radius: 2.7,
+            team: attacker.team,
+          });
+        }
+      }
+      this.hitstopTimer = 0.045;
+      this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.55);
+      this.spawnBurst(target.x, target.y + 1.0, target.z, attacker?.team ?? 'orange', 22);
+      soundEngine.playKo();
+    }
+  }
+
+  private spawnBurst(x: number, y: number, z: number, team: TeamId, count: number): void {
+    for (let k = 0; k < count; k++) {
+      const pt = this.particles[this.partCursor];
+      this.partCursor = (this.partCursor + 1) % MAX_PARTICLES;
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 2.5 + Math.random() * 6.5;
+      pt.active = true;
+      pt.x = x;
+      pt.y = y;
+      pt.z = z;
+      pt.vx = Math.cos(angle) * spd;
+      pt.vy = 2.5 + Math.random() * 5.2;
+      pt.vz = Math.sin(angle) * spd;
+      pt.life = 0.28 + Math.random() * 0.22;
+      pt.maxLife = pt.life;
+      pt.scale = 0.7 + Math.random() * 0.85;
+      pt.team = team;
+    }
+  }
+
+  private stepParticles(dt: number): void {
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const pt = this.particles[i];
+      if (!pt.active) {
+        _mat4.makeScale(0, 0, 0);
+        this.partInstanced.setMatrixAt(i, _mat4);
+        continue;
+      }
+      pt.life -= dt;
+      pt.vy -= 14 * dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.z += pt.vz * dt;
+      if (pt.life <= 0 || pt.y < 0) {
+        pt.active = false;
+        _mat4.makeScale(0, 0, 0);
+        this.partInstanced.setMatrixAt(i, _mat4);
+      } else {
+        const s = pt.scale * (pt.life / pt.maxLife);
+        _vec3A.set(pt.x, pt.y, pt.z);
+        _scale.set(s, s, s);
+        _mat4.compose(_vec3A, _quat.identity(), _scale);
+        this.partInstanced.setMatrixAt(i, _mat4);
+        this.partInstanced.setColorAt(i, _color.setHex(TEAM_COLORS[pt.team].num));
+      }
+    }
+    this.partInstanced.instanceMatrix.needsUpdate = true;
+    if (this.partInstanced.instanceColor) this.partInstanced.instanceColor.needsUpdate = true;
+  }
+
+  private applySplat(worldX: number, worldZ: number, radius: number, team: TeamId): number {
+    if (this.phase === 'waiting_room' && worldX < WAITING_CLASSROOM_PRACTICE_X) {
+      return 0;
+    }
+    const claimed = this.turf.paintCircle(worldX, worldZ, radius, team);
+    const ctx = this.campus.turfCanvas.getContext('2d')!;
+    const cx = ((worldX + this.turf.halfW) / this.turf.width) * this.campus.turfCanvas.width;
+    const cy = ((worldZ + this.turf.halfD) / this.turf.depth) * this.campus.turfCanvas.height;
+    const pxRadius = (radius / this.turf.width) * this.campus.turfCanvas.width;
+
+    ctx.fillStyle = TEAM_COLORS[team].hex;
+    ctx.beginPath();
+    ctx.arc(cx, cy, pxRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (let d = 0; d < 5; d++) {
+      const a = (d / 5) * Math.PI * 2 + worldX * 1.7 + worldZ * 0.9;
+      const dist = pxRadius * (0.75 + ((d * 31) % 10) * 0.04);
+      const r = pxRadius * (0.28 + (d % 3) * 0.08);
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    this.turfDirty = true;
+    return claimed;
+  }
+
+  private redrawTurfCanvasFromGrid(): void {
+    const ctx = this.campus.turfCanvas.getContext('2d')!;
+    const w = this.campus.turfCanvas.width;
+    const h = this.campus.turfCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const cellW = w / this.turf.cols;
+    const cellH = h / this.turf.rows;
+    const dotR = Math.max(cellW, cellH) * 0.78;
+
+    for (let r = 0; r < this.turf.rows; r++) {
+      const cy = (r + 0.5) * cellH;
+      for (let c = 0; c < this.turf.cols; c++) {
+        const val = this.turf.cells[r * this.turf.cols + c];
+        if (val === 1 || val === 2) {
+          ctx.fillStyle = val === 1 ? TEAM_COLORS.orange.hex : TEAM_COLORS.cyan.hex;
+          ctx.beginPath();
+          ctx.arc((c + 0.5) * cellW, cy, dotR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    this.campus.turfTexture.needsUpdate = true;
+    this.turfDirty = false;
+  }
+
+  private updateCharacterRigs(dt: number, nowSec: number): void {
+    for (const p of this.players.values()) {
+      const rig = this.rigs.get(p.id);
+      if (!rig) continue;
+
+      rig.root.visible = p.alive;
+      if (!p.alive) continue;
+
+      const lerpK = 1 - Math.exp(-22 * dt);
+      rig.root.position.x += (p.x - rig.root.position.x) * lerpK;
+      rig.root.position.y += (p.y - rig.root.position.y) * lerpK;
+      rig.root.position.z += (p.z - rig.root.position.z) * lerpK;
+      rig.root.rotation.y = p.yaw;
+
+      const onOwnInk = this.turf.getCellTeamAt(p.x, p.z) === p.team;
+      const submergedVisible = p.submerging && onOwnInk && p.y <= 0.25;
+      rig.humanoidGroup.visible = !submergedVisible;
+      rig.squidGroup.visible = submergedVisible;
+
+      const inkFrac = Math.max(0.05, p.ink / p.maxInk);
+      rig.inkLiquidMesh.scale.y = inkFrac;
+      rig.inkLiquidMesh.position.y = 0.62 + inkFrac * 0.24;
+
+      const speed = Math.hypot(p.vx, p.vz);
+      const stride = Math.sin(nowSec * 12) * Math.min(1, speed / 7) * 0.45;
+      rig.leftLeg.rotation.x = stride;
+      rig.rightLeg.rotation.x = -stride;
+
+      const targetScaleY = p.submerging && !onOwnInk ? 0.72 : p.shooting ? 0.94 : 1.0;
+      rig.humanoidGroup.scale.y += (targetScaleY - rig.humanoidGroup.scale.y) * (1 - Math.exp(-16 * dt));
+
+      const flash = p.hitFlashTimer > 0;
+      const specialGlow = p.specialActiveTimer > 0;
+      for (const mat of rig.bodyMaterials) {
+        if (flash) {
+          mat.emissive.setHex(0xffffff);
+          mat.emissiveIntensity = 0.65;
+        } else if (specialGlow) {
+          mat.emissive.setHex(TEAM_COLORS[p.team].num);
+          mat.emissiveIntensity = 0.35 + Math.sin(nowSec * 14) * 0.15;
+        } else {
+          mat.emissive.setHex(0x000000);
+          mat.emissiveIntensity = 0;
+        }
+      }
+    }
+  }
+
+  private updateCamera(dt: number): void {
+    const local = this.players.get(this.localPlayerId);
+    if (!local) return;
+
+    const halfW = this.currentStage.width * 0.5;
+    const halfD = this.currentStage.depth * 0.5;
+    const sinY = Math.sin(this.cameraYaw);
+    const cosY = Math.cos(this.cameraYaw);
+
+    const anchorX = local.x;
+    const anchorY = local.y + (local.submerging ? 1.0 : 1.75);
+    const anchorZ = local.z;
+
+    const dist = 6.8;
+    const shoulderOffset = 0.65;
+    const camHeight = 2.45 - this.cameraPitch * 3.5;
+
+    let desiredX = anchorX + sinY * dist + cosY * shoulderOffset;
+    let desiredY = THREE.MathUtils.clamp(anchorY + camHeight, 1.35, 11.5);
+    let desiredZ = anchorZ + cosY * dist - sinY * shoulderOffset;
+
+    desiredX = THREE.MathUtils.clamp(desiredX, -halfW + 0.6, halfW - 0.6);
+    desiredZ = THREE.MathUtils.clamp(desiredZ, -halfD + 0.6, halfD - 0.6);
+
+    const k = 1 - Math.exp(-16 * dt);
+    _vec3A.set(desiredX, desiredY, desiredZ);
+    this.camPosCurrent.lerp(_vec3A, k);
+
+    const lookAhead = 7.8;
+    _vec3B.set(
+      anchorX - sinY * lookAhead,
+      anchorY + this.cameraPitch * 4.5,
+      anchorZ - cosY * lookAhead,
+    );
+    this.camTargetCurrent.lerp(_vec3B, k);
+
+    const shake = this.cameraTrauma * this.cameraTrauma * 0.25;
+    _vec3C.set(
+      (Math.random() - 0.5) * shake,
+      (Math.random() - 0.5) * shake,
+      (Math.random() - 0.5) * shake,
+    );
+
+    this.camera.position.copy(this.camPosCurrent).add(_vec3C);
+    this.camera.lookAt(this.camTargetCurrent);
+
+    const onOwnInk = this.turf.getCellTeamAt(local.x, local.z) === local.team;
+    const targetFov = local.specialActiveTimer > 0 ? 70 : local.submerging && onOwnInk ? 68 : 62;
+    if (Math.abs(this.camera.fov - targetFov) > 0.1) {
+      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-8 * dt));
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private finishMatch(): void {
+    const stats = this.turf.getStats();
+    this.winner = determineWinner(stats);
+    const local = this.players.get(this.localPlayerId);
+    const didWin = this.winner === (local?.team ?? 'orange');
+    soundEngine.playMatchEnd(didWin);
+    this.setPhase('gameover');
+  }
+
+  private emitHudNow(): void {
+    const stats = this.turf.getStats();
+    const local = this.players.get(this.localPlayerId);
+    const floorTeam = local ? this.turf.getCellTeamAt(local.x, local.z) : null;
+    const scoreboard = Array.from(this.players.values())
+      .sort((a, b) => b.paintedCells - a.paintedCells || b.splats - a.splats)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        team: p.team,
+        weapon: p.weapon,
+        isCpu: p.isCpu,
+        splats: p.splats,
+        paintedCells: p.paintedCells,
+      }));
+
+    this.onHudUpdate({
+      phase: this.phase,
+      stageId: this.currentStage.id,
+      stageName: this.currentStage.name,
+      countdownTimer: this.countdownTimer,
+      timeRemaining: this.timeRemaining,
+      orangePct: stats.orangePct,
+      cyanPct: stats.cyanPct,
+      localName: local?.name ?? this.network.localName,
+      localHp: local ? Math.round(local.hp) : 100,
+      localMaxHp: local?.maxHp ?? 100,
+      localInk: local ? Math.round(local.ink) : 100,
+      localMaxInk: local?.maxInk ?? 100,
+      localSpecial: local ? Math.round(local.specialCharge) : 0,
+      localSpecialActive: local ? local.specialActiveTimer > 0 : false,
+      localWeapon: local?.weapon ?? 'pen_shooter',
+      localSubmerging: local?.submerging ?? false,
+      localOnOwnInk: local ? floorTeam === local.team : false,
+      localOnEnemyInk: local ? floorTeam !== null && floorTeam !== local.team : false,
+      localAlive: local?.alive ?? true,
+      localRespawnTimer: local?.respawnTimer ?? 0,
+      localTeam: local?.team ?? 'orange',
+      localSplats: local?.splats ?? 0,
+      localPaintedCells: local?.paintedCells ?? 0,
+      waitingInPracticeZone:
+        this.phase === 'waiting_room' && local ? canFireInWaitingRoom(local.x) : false,
+      pointerLocked: this.pointerLocked,
+      winner: this.winner,
+      killFeed: [...this.killFeed],
+      scoreboard,
+    });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mouseup', this.onMouseUp);
+    window.removeEventListener('mousemove', this.onMouseMove);
+    dom.removeEventListener('contextmenu', this.onContextMenu);
+    dom.removeEventListener('touchstart', this.onTouchStart);
+    dom.removeEventListener('touchmove', this.onTouchMove);
+    dom.removeEventListener('touchend', this.onTouchEnd);
+
+    this.clearShowcase();
+    for (const rig of this.rigs.values()) rig.dispose();
+    this.campus.dispose();
+    this.shadowTexture.dispose();
+    this.projInstanced.geometry.dispose();
+    (this.projInstanced.material as THREE.Material).dispose();
+    this.bombInstanced.geometry.dispose();
+    (this.bombInstanced.material as THREE.Material).dispose();
+    this.partInstanced.geometry.dispose();
+    (this.partInstanced.material as THREE.Material).dispose();
+    this.renderer.dispose();
+    if (dom.parentNode === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}

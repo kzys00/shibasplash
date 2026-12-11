@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  TurfGrid,
+  areAllHumansReady,
+  assignBalancedTeam,
+  buildCpuMembers,
+  canDamagePlayersInPhase,
+  canFireInWaitingRoom,
+  decideCpuAction,
+  determineWinner,
+  generateRoomCode,
+  normalizeRoomCode,
+  resolveObstacleCollision,
+  selectNextHost,
+  stepPlayerState,
+} from './rules';
+import { STAGE_LIST, WAITING_CLASSROOM_STAGE, getStageSpec } from './stages';
+import type { PlayerState, RosterMember } from './types';
+import { WEAPON_LIST, getWeaponSpec } from './weapons';
+
+function makePlayer(overrides: Partial<PlayerState> = {}): PlayerState {
+  return {
+    id: 'p1',
+    name: 'Player 1',
+    team: 'orange',
+    weapon: 'pen_shooter',
+    isCpu: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    grounded: true,
+    coyoteTimer: 0.1,
+    yaw: 0,
+    pitch: 0,
+    hp: 100,
+    maxHp: 100,
+    ink: 50,
+    maxInk: 100,
+    specialCharge: 0,
+    specialActiveTimer: 0,
+    submerging: false,
+    shooting: false,
+    alive: true,
+    respawnTimer: 0,
+    invulnTimer: 0,
+    hitFlashTimer: 0,
+    paintedCells: 0,
+    splats: 0,
+    joinedAt: 1,
+    ...overrides,
+  };
+}
+
+test('All 5 campus stages exist with valid spawns, bounds, and TurfGrid sizing', () => {
+  assert.equal(STAGE_LIST.length, 5);
+  for (const stage of STAGE_LIST) {
+    const turf = new TurfGrid(stage);
+    turf.reset(stage);
+    const stats = turf.getStats();
+    assert.ok(stats.totalPaintable > 2000, `${stage.id} should have large paintable area`);
+    assert.ok(stats.orangeCells > 0 && stats.cyanCells > 0, `${stage.id} spawns should pre-paint pads`);
+  }
+  const mega = getStageSpec('mega_campus');
+  assert.ok(mega.width >= 100 && mega.depth >= 75);
+});
+
+test('All 5 stationery weapons have distinct specs and roller includes trail radius', () => {
+  assert.equal(WEAPON_LIST.length, 5);
+  const roller = getWeaponSpec('marker_roller');
+  const charger = getWeaponSpec('paint_charger');
+  const dualies = getWeaponSpec('stamp_dualies');
+  assert.ok((roller.rollerTrailRadius ?? 0) > 1.2);
+  assert.ok(charger.damage >= 70 && charger.speed > 35);
+  assert.ok(dualies.pellets === 2 && dualies.moveSpeedMult > 1.05);
+});
+
+test('TurfGrid paints cells, overwrites opponent ink, and computes winner', () => {
+  const stage = getStageSpec('chuo_courtyard');
+  const emptyStage = { ...stage, obstacles: [] };
+  const turf = new TurfGrid(emptyStage);
+  const first = turf.paintCircle(0, 0, 2.5, 'orange');
+  assert.ok(first > 0);
+  const flipped = turf.paintCircle(0, 0, 2.5, 'cyan');
+  assert.equal(flipped, first);
+  assert.equal(determineWinner(turf.getStats()), 'cyan');
+});
+
+test('Player jumps onto climbable platform and submerge heals & boosts speed on own ink', () => {
+  const stage = getStageSpec('chuo_courtyard');
+  const jumper = makePlayer({ x: 0, y: 0, z: 0, grounded: true });
+  const jumpRes = stepPlayerState(
+    jumper,
+    { moveX: 0, moveZ: 0, submergeHeld: false, shootHeld: false, jumpJustPressed: true },
+    null,
+    0.05,
+    stage,
+  );
+  assert.equal(jumpRes.jumped, true);
+  assert.ok(jumper.y > 0 && jumper.vy > 0);
+
+  const swimmer = makePlayer({ team: 'orange', ink: 20, hp: 60, x: -20, z: 0 });
+  stepPlayerState(
+    swimmer,
+    { moveX: 1, moveZ: 0, submergeHeld: true, shootHeld: false },
+    'orange',
+    0.5,
+    stage,
+  );
+  assert.ok(swimmer.ink > 40);
+  assert.ok(swimmer.hp > 70);
+  assert.ok(swimmer.vx > 9.0);
+});
+
+test('Obstacle collision pushes player outside non-climbable wall and clamps to stage bounds', () => {
+  const stage = getStageSpec('school_buildings');
+  const wall = stage.obstacles.find((o) => o.kind === 'building_wall')!;
+  const resolved = resolveObstacleCollision(wall.x, 0, wall.z, 0.52, stage);
+  const insideX = Math.abs(resolved.x - wall.x) < wall.width * 0.5;
+  const insideZ = Math.abs(resolved.z - wall.z) < wall.depth * 0.5;
+  assert.equal(insideX && insideZ, false);
+
+  const clamped = resolveObstacleCollision(999, 0, -999, 0.52, stage);
+  assert.ok(clamped.x <= stage.width * 0.5 - 0.52);
+  assert.ok(clamped.z >= -stage.depth * 0.5 + 0.52);
+});
+
+test('Host migration, room codes, balanced CPUs, and CPU AI across stages', () => {
+  const code = generateRoomCode();
+  assert.equal(code.length, 6);
+  assert.equal(normalizeRoomCode('ab-12!cd'), 'AB12CD');
+
+  const members: RosterMember[] = [
+    { id: 'cpu-1', name: 'カイ', team: 'cyan', weapon: 'marker_roller', ready: true, isHost: false, isCpu: true, joinedAt: 1 },
+    { id: 'peer-b', name: 'B', team: 'cyan', weapon: 'pen_shooter', ready: true, isHost: false, isCpu: false, joinedAt: 200 },
+    { id: 'peer-a', name: 'A', team: 'orange', weapon: 'paint_charger', ready: false, isHost: false, isCpu: false, joinedAt: 100 },
+  ];
+  assert.equal(selectNextHost(members)?.id, 'peer-a');
+  assert.equal(areAllHumansReady(members), false);
+  members[2].ready = true;
+  assert.equal(areAllHumansReady(members), true);
+
+  const humans = [members[2]];
+  assert.equal(assignBalancedTeam(humans), 'cyan');
+  const cpus = buildCpuMembers(humans, 3);
+  assert.equal(cpus.length, 3);
+
+  const stage = getStageSpec('mega_campus');
+  const turf = new TurfGrid(stage);
+  turf.paintCircle(0, 0, 3, 'orange');
+  const cpu = makePlayer({ id: 'cpu-1', team: 'orange', isCpu: true, ink: 8, x: 0, z: 0 });
+  const dec = decideCpuAction(cpu, [cpu], turf, stage, 1.0);
+  assert.equal(dec.submerge, true);
+});
+
+test('Waiting classroom blocks weapons inside chat zone, allows practice zone, and blocks kills', () => {
+  assert.ok(WAITING_CLASSROOM_STAGE.obstacles.some((o) => o.kind === 'blackboard'));
+  assert.equal(canFireInWaitingRoom(-8), false);
+  assert.equal(canFireInWaitingRoom(0), false);
+  assert.equal(canFireInWaitingRoom(6.5), true);
+  assert.equal(canDamagePlayersInPhase('waiting_room'), false);
+  assert.equal(canDamagePlayersInPhase('playing'), true);
+});
+
+test('Mouse look clamps pitch and pointer lock activates in waiting_room and playing only', async () => {
+  const { applyMouseLookDelta, shouldRequestPointerLockOnMouseDown } = await import('./rules');
+  const looked = applyMouseLookDelta(0, 0, 100, -500);
+  assert.ok(looked.yaw < 0);
+  assert.equal(looked.pitch, 0.52);
+
+  const lookedDown = applyMouseLookDelta(0, 0, -50, 999);
+  assert.ok(lookedDown.yaw > 0);
+  assert.equal(lookedDown.pitch, -0.45);
+
+  assert.equal(shouldRequestPointerLockOnMouseDown('playing', 0), true);
+  assert.equal(shouldRequestPointerLockOnMouseDown('waiting_room', 0), true);
+  assert.equal(shouldRequestPointerLockOnMouseDown('waiting_room', 2), false);
+  assert.equal(shouldRequestPointerLockOnMouseDown('weapon_select', 0), false);
+  assert.equal(shouldRequestPointerLockOnMouseDown('title', 0), false);
+});

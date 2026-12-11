@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: "Mochiy Pop One", "Potta One", "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+    background-color: #cde6ff;
+  }
+}
+
+.font-pop-display {
+  font-family: "Cherry Bomb One", "Mochiy Pop One", "Potta One", sans-serif;
+  letter-spacing: 0.03em;
+}
+
+.font-pop-ui {
+  font-family: "Mochiy Pop One", "Potta One", "M PLUS Rounded 1c", sans-serif;
+}
+
+.tabular-nums {
+  font-family: "M PLUS Rounded 1c", "Mochiy Pop One", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.stroke-text-dark {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 4px #102033;
+  text-shadow: 0 3px 0 rgba(16, 32, 51, 0.7);
+}
+
+.stroke-text-sm {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 2.5px #102033;
+  text-shadow: 0 2px 0 rgba(16, 32, 51, 0.55);
+}

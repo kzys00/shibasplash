@@ -1,0 +1,6 @@
+{
+  "name": "芝柏キャンパス・スプラッシュ",
+  "description": "放課後の芝柏キャンパスを舞台に、3Dでインクを塗り合うオンラインナワバリバトルアクションゲーム",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

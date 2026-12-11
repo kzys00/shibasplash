@@ -1,0 +1,378 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { GameHud } from './components/GameHud';
+import { LobbyModal } from './components/LobbyModal';
+import { PauseModal, ResultModal } from './components/PauseAndResultModal';
+import { TitleScreen } from './components/TitleScreen';
+import { WaitingRoomOverlay } from './components/WaitingRoomOverlay';
+import { WeaponSelectScreen } from './components/WeaponSelectScreen';
+import { soundEngine } from './game/audio';
+import { PeerNetworkManager } from './game/network';
+import { SceneController } from './game/SceneController';
+import type {
+  ChatMessage,
+  GamePhase,
+  HudSnapshot,
+  LobbyStage,
+  MatchConfig,
+  RosterMember,
+  RoomMode,
+  StageId,
+  WeaponId,
+} from './game/types';
+
+const INITIAL_HUD: HudSnapshot = {
+  phase: 'title',
+  stageId: 'chuo_courtyard',
+  stageName: '中央棟・美術室＆中庭',
+  countdownTimer: 0,
+  timeRemaining: 90,
+  orangePct: 0,
+  cyanPct: 0,
+  localName: 'プレイヤー',
+  localHp: 100,
+  localMaxHp: 100,
+  localInk: 100,
+  localMaxInk: 100,
+  localSpecial: 0,
+  localSpecialActive: false,
+  localWeapon: 'pen_shooter',
+  localSubmerging: false,
+  localOnOwnInk: false,
+  localOnEnemyInk: false,
+  localAlive: true,
+  localRespawnTimer: 0,
+  localTeam: 'orange',
+  localSplats: 0,
+  localPaintedCells: 0,
+  waitingInPracticeZone: false,
+  pointerLocked: false,
+  winner: null,
+  killFeed: [],
+  scoreboard: [],
+};
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement>(null);
+  const controllerRef = useRef<SceneController | null>(null);
+  const networkRef = useRef<PeerNetworkManager | null>(null);
+  const skipNextCountdownRef = useRef(false);
+  const phaseRef = useRef<GamePhase>('title');
+
+  const [playerName, setPlayerName] = useState('プレイヤー');
+  const [selectedWeapon, setSelectedWeapon] = useState<WeaponId>('pen_shooter');
+  const [phase, setPhase] = useState<GamePhase>('title');
+  const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [muted, setMuted] = useState(false);
+
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [lobbyState, setLobbyState] = useState<{
+    connected: boolean;
+    isHost: boolean;
+    roomCode: string;
+    mode: RoomMode;
+    localPeerId: string;
+    roster: RosterMember[];
+    config: MatchConfig;
+    lobbyStage: LobbyStage;
+    inMatch: boolean;
+  }>({
+    connected: false,
+    isHost: false,
+    roomCode: '',
+    mode: 'private',
+    localPeerId: '',
+    roster: [],
+    config: { stageId: 'chuo_courtyard', durationSec: 90, cpuCount: 2, mode: 'private' },
+    lobbyStage: 'weapon_select',
+    inMatch: false,
+  });
+  const [statusText, setStatusText] = useState('');
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+
+  useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+
+    const net = new PeerNetworkManager({
+      onStatus: (text) => setStatusText(text),
+      onLobbyState: (info) => {
+        setLobbyState(info);
+        if (info.connected && !info.inMatch) {
+          setConnectModalOpen(false);
+          const selfMember = info.roster.find((m) => m.id === info.localPeerId);
+          const team = selfMember?.team ?? 'orange';
+
+          if (info.lobbyStage === 'weapon_select') {
+            if (phaseRef.current !== 'weapon_select') {
+              controllerRef.current?.enterWeaponSelect(net.localWeapon, team);
+            } else {
+              controllerRef.current?.updateShowcaseWeapon(net.localWeapon, team);
+            }
+          } else if (info.lobbyStage === 'waiting_room') {
+            if (phaseRef.current !== 'waiting_room') {
+              controllerRef.current?.enterWaitingRoom(info.localPeerId, info.roster);
+            } else {
+              controllerRef.current?.syncRosterDuringMatch(info.roster);
+            }
+          }
+        }
+        if (info.inMatch) {
+          controllerRef.current?.syncRosterDuringMatch(info.roster);
+        }
+      },
+      onPacket: (pkt) => {
+        controllerRef.current?.handleRemotePacket(pkt);
+      },
+      onChat: (msg) => {
+        setChatMessages((prev) => [...prev.slice(-39), msg]);
+      },
+      onMatchStart: (cfg, roster, timeRem, turfSnap) => {
+        setConnectModalOpen(false);
+        setChatMessages(net.chatHistory.slice(-20));
+        const skipCd = skipNextCountdownRef.current;
+        skipNextCountdownRef.current = false;
+        controllerRef.current?.startMatch(
+          net.localPeerId,
+          cfg.stageId,
+          roster,
+          cfg.durationSec,
+          timeRem,
+          turfSnap,
+          skipCd,
+        );
+      },
+      onError: (msg) => {
+        setErrorText(msg);
+      },
+    });
+    networkRef.current = net;
+
+    const ctrl = new SceneController(
+      mount,
+      net,
+      (snapshot) => setHud(snapshot),
+      (nextPhase) => {
+        phaseRef.current = nextPhase;
+        setPhase(nextPhase);
+      },
+    );
+    controllerRef.current = ctrl;
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      const st = (params.get('stage') as StageId) || 'chuo_courtyard';
+      const wp = (params.get('weapon') as WeaponId) || 'pen_shooter';
+      skipNextCountdownRef.current = true;
+      net.startSolo('プレイヤー', st, wp, 90, 3);
+    }
+
+    return () => {
+      ctrl.dispose();
+      net.disconnect();
+      controllerRef.current = null;
+      networkRef.current = null;
+    };
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      soundEngine.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.activeElement instanceof HTMLInputElement) return;
+      if (e.code === 'KeyM') {
+        toggleMute();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [toggleMute]);
+
+  const handleSoloPractice = useCallback(() => {
+    setErrorText(null);
+    setStatusText('');
+    setChatMessages([]);
+    setConnectModalOpen(false);
+    networkRef.current?.enterSoloLobby(playerName, selectedWeapon);
+  }, [playerName, selectedWeapon]);
+
+  const handleQuickPlay = useCallback(() => {
+    setErrorText(null);
+    setStatusText('クイックプレイに接続中...');
+    setChatMessages([]);
+    setLobbyState((prev) => ({ ...prev, connected: false, mode: 'quickplay' }));
+    setConnectModalOpen(true);
+    networkRef.current?.joinQuickPlay(playerName, selectedWeapon);
+  }, [playerName, selectedWeapon]);
+
+  const handleOpenRoomModal = useCallback(() => {
+    setErrorText(null);
+    setStatusText('');
+    setChatMessages([]);
+    setLobbyState((prev) => ({ ...prev, connected: false, mode: 'private' }));
+    setConnectModalOpen(true);
+  }, []);
+
+  const handleSelectWeapon = useCallback(
+    (weapon: WeaponId) => {
+      setSelectedWeapon(weapon);
+      networkRef.current?.setLocalWeapon(weapon);
+      const selfMember = lobbyState.roster.find((m) => m.id === lobbyState.localPeerId);
+      controllerRef.current?.updateShowcaseWeapon(weapon, selfMember?.team ?? 'orange');
+    },
+    [lobbyState.roster, lobbyState.localPeerId],
+  );
+
+  const handleToggleReady = useCallback(() => {
+    const selfMember = lobbyState.roster.find((m) => m.id === lobbyState.localPeerId);
+    const nextReady = !selfMember?.ready;
+    networkRef.current?.setLocalReady(nextReady);
+  }, [lobbyState.roster, lobbyState.localPeerId]);
+
+  const handleUpdateConfig = useCallback((partial: Partial<MatchConfig>) => {
+    networkRef.current?.updateConfig(partial);
+  }, []);
+
+  const handleStartMatch = useCallback(() => {
+    networkRef.current?.startOnlineMatch();
+  }, []);
+
+  const handleBackToTitle = useCallback(() => {
+    networkRef.current?.disconnect();
+    setConnectModalOpen(false);
+    setChatMessages([]);
+    controllerRef.current?.enterTitle();
+  }, []);
+
+  const handlePlayAgain = useCallback(() => {
+    const net = networkRef.current;
+    if (!net) return;
+    if (net.mode === 'solo' || net.isHost) {
+      net.startOnlineMatch();
+    }
+  }, []);
+
+  const localTeam =
+    lobbyState.roster.find((m) => m.id === lobbyState.localPeerId)?.team ?? 'orange';
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden">
+      <div
+        ref={mountRef}
+        data-testid="game-canvas-container"
+        className="fixed inset-0 h-full w-full"
+      />
+
+      {phase === 'title' && !connectModalOpen && (
+        <TitleScreen
+          playerName={playerName}
+          onChangeName={setPlayerName}
+          onQuickPlay={handleQuickPlay}
+          onOpenRoomModal={handleOpenRoomModal}
+          onSoloPractice={handleSoloPractice}
+        />
+      )}
+
+      {connectModalOpen && (
+        <LobbyModal
+          mode={lobbyState.mode}
+          statusText={statusText}
+          errorText={errorText}
+          onCreatePrivate={() => {
+            setErrorText(null);
+            networkRef.current?.createPrivateRoom(playerName, selectedWeapon);
+          }}
+          onJoinPrivate={(code) => {
+            setErrorText(null);
+            networkRef.current?.joinPrivateRoom(code, playerName, selectedWeapon);
+          }}
+          onClose={() => {
+            networkRef.current?.disconnect();
+            setConnectModalOpen(false);
+          }}
+        />
+      )}
+
+      {phase === 'weapon_select' && (
+        <WeaponSelectScreen
+          mode={lobbyState.mode}
+          roomCode={lobbyState.roomCode}
+          localPeerId={lobbyState.localPeerId}
+          localWeapon={selectedWeapon}
+          localTeam={localTeam}
+          roster={lobbyState.roster}
+          statusText={statusText}
+          onSelectWeapon={handleSelectWeapon}
+          onToggleReady={handleToggleReady}
+          onBack={handleBackToTitle}
+        />
+      )}
+
+      {phase === 'waiting_room' && (
+        <WaitingRoomOverlay
+          hud={hud}
+          mode={lobbyState.mode}
+          isHost={lobbyState.isHost}
+          roomCode={lobbyState.roomCode}
+          config={lobbyState.config}
+          chatMessages={chatMessages}
+          muted={muted}
+          onToggleMute={toggleMute}
+          onUpdateConfig={handleUpdateConfig}
+          onStartMatch={handleStartMatch}
+          onBackToTitle={handleBackToTitle}
+          onSendChat={(text) => networkRef.current?.sendChat(text)}
+          onJoystick={(x, y) => controllerRef.current?.setVirtualJoystick(x, y)}
+          onTouchShoot={(held) => controllerRef.current?.setTouchShoot(held)}
+          onTouchSubmerge={(held) => controllerRef.current?.setTouchSubmerge(held)}
+          onTriggerJump={() => controllerRef.current?.triggerJump()}
+          onTriggerBomb={() => controllerRef.current?.triggerBomb()}
+        />
+      )}
+
+      {(phase === 'playing' || phase === 'paused') && (
+        <GameHud
+          hud={hud}
+          chatMessages={chatMessages}
+          muted={muted}
+          onToggleMute={toggleMute}
+          onPause={() => controllerRef.current?.setPhase('paused')}
+          onSendChat={(text) => networkRef.current?.sendChat(text)}
+          onJoystick={(x, y) => controllerRef.current?.setVirtualJoystick(x, y)}
+          onTouchShoot={(held) => controllerRef.current?.setTouchShoot(held)}
+          onTouchSubmerge={(held) => controllerRef.current?.setTouchSubmerge(held)}
+          onTriggerJump={() => controllerRef.current?.triggerJump()}
+          onTriggerBomb={() => controllerRef.current?.triggerBomb()}
+          onTriggerSpecial={() => controllerRef.current?.triggerSpecial()}
+          onTriggerNice={() => controllerRef.current?.triggerNice()}
+        />
+      )}
+
+      {phase === 'paused' && (
+        <PauseModal
+          onResume={() => {
+            controllerRef.current?.setPhase('playing');
+            controllerRef.current?.requestPointerLock();
+          }}
+          onRestart={handlePlayAgain}
+          onTitle={handleBackToTitle}
+        />
+      )}
+
+      {phase === 'gameover' && (
+        <ResultModal
+          hud={hud}
+          isHost={lobbyState.isHost || lobbyState.mode === 'solo'}
+          onPlayAgain={handlePlayAgain}
+          onTitle={handleBackToTitle}
+        />
+      )}
+    </main>
+  );
+}
