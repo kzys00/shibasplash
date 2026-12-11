@@ -10,6 +10,8 @@ import {
   decideCpuAction,
   determineWinner,
   generateRoomCode,
+  getSupportHeightAt,
+  isPointBlockedByObstacle,
   normalizeRoomCode,
   resolveObstacleCollision,
   selectNextHost,
@@ -165,19 +167,50 @@ test('Waiting classroom blocks weapons inside chat zone, allows practice zone, a
   assert.equal(canDamagePlayersInPhase('playing'), true);
 });
 
-test('Mouse look clamps pitch and pointer lock activates in waiting_room and playing only', async () => {
+test('Mouse look expands downward pitch and pointer lock activates in waiting_room and playing only', async () => {
   const { applyMouseLookDelta, shouldRequestPointerLockOnMouseDown } = await import('./rules');
   const looked = applyMouseLookDelta(0, 0, 100, -500);
   assert.ok(looked.yaw < 0);
-  assert.equal(looked.pitch, 0.52);
+  assert.equal(looked.pitch, 0.58);
 
   const lookedDown = applyMouseLookDelta(0, 0, -50, 999);
   assert.ok(lookedDown.yaw > 0);
-  assert.equal(lookedDown.pitch, -0.45);
+  assert.equal(lookedDown.pitch, -0.88);
 
   assert.equal(shouldRequestPointerLockOnMouseDown('playing', 0), true);
   assert.equal(shouldRequestPointerLockOnMouseDown('waiting_room', 0), true);
   assert.equal(shouldRequestPointerLockOnMouseDown('waiting_room', 2), false);
   assert.equal(shouldRequestPointerLockOnMouseDown('weapon_select', 0), false);
   assert.equal(shouldRequestPointerLockOnMouseDown('title', 0), false);
+  assert.equal(shouldRequestPointerLockOnMouseDown('host_setup', 0), false);
+});
+
+test('Multi-floor stages allow walking under 2F decks, climbing stairs, and painting 2F floors', () => {
+  const stage = getStageSpec('school_buildings');
+  const upperDeck = stage.obstacles.find((o) => o.kind === 'upper_floor')!;
+  const stairs = stage.obstacles.find((o) => o.kind === 'stairs')!;
+  assert.ok(upperDeck && stairs);
+
+  // Walking at y=0 directly under a 2F upper_floor (baseY=2.9) is NOT blocked
+  const underPos = resolveObstacleCollision(upperDeck.x, 0, upperDeck.z, 0.52, stage);
+  assert.equal(underPos.x, upperDeck.x);
+  assert.equal(underPos.z, upperDeck.z);
+
+  // Midpoint of staircase gives positive elevated support height
+  const stairSupport = getSupportHeightAt(stairs.x, stairs.z, 2.0, stage.obstacles);
+  assert.ok(stairSupport > 1.0 && stairSupport < stairs.height);
+
+  // TurfGrid tracks Layer 1 (2F) independently from Layer 0 (1F)
+  const turf = new TurfGrid(stage);
+  turf.reset(stage);
+  const painted2F = turf.paintCircle(upperDeck.x, upperDeck.z, 2.5, 'orange', 1);
+  assert.ok(painted2F > 0);
+  assert.equal(turf.getCellTeamAt(upperDeck.x, upperDeck.z, upperDeck.height), 'orange');
+  assert.equal(turf.getCellTeamAt(upperDeck.x, upperDeck.z, 0), null);
+
+  // Point inside an enclosed perimeter building_wall reports blocked = true
+  const perimeterWall = stage.obstacles.find((o) => o.id === 'sb-outer-n')!;
+  const blockRes = isPointBlockedByObstacle(perimeterWall.x, 1.5, perimeterWall.z, stage.obstacles);
+  assert.equal(blockRes.blocked, true);
+  assert.equal(blockRes.hitObstacle?.id, 'sb-outer-n');
 });

@@ -1,8 +1,15 @@
 export type TeamId = 'orange' | 'cyan';
 
-export type GamePhase = 'title' | 'weapon_select' | 'waiting_room' | 'playing' | 'paused' | 'gameover';
+export type GamePhase =
+  | 'title'
+  | 'weapon_select'
+  | 'waiting_room'
+  | 'host_setup'
+  | 'playing'
+  | 'paused'
+  | 'gameover';
 
-export type LobbyStage = 'weapon_select' | 'waiting_room';
+export type LobbyStage = 'weapon_select' | 'waiting_room' | 'host_setup';
 
 export type RoomMode = 'solo' | 'quickplay' | 'private';
 
@@ -59,7 +66,9 @@ export type ObstacleKind =
   | 'cafetable'
   | 'net'
   | 'platform'
-  | 'building_wall';
+  | 'building_wall'
+  | 'stairs'
+  | 'upper_floor';
 
 export interface ArenaObstacle {
   id: string;
@@ -69,6 +78,8 @@ export interface ArenaObstacle {
   width: number;
   depth: number;
   height: number;
+  baseY?: number;
+  slopeDir?: 'px' | 'nx' | 'pz' | 'nz';
   climbable?: boolean;
   zone?: string;
 }
@@ -82,6 +93,7 @@ export interface StageSpec {
   depth: number;
   gridCols: number;
   gridRows: number;
+  upperFloorY?: number;
   theme: 'courtyard' | 'indoor' | 'gym' | 'grounds' | 'mega';
   orangeSpawns: Array<{ x: number; z: number; yaw: number }>;
   cyanSpawns: Array<{ x: number; z: number; yaw: number }>;

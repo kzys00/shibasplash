@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
+import { HostSetupScreen } from './components/HostSetupScreen';
 import { LobbyModal } from './components/LobbyModal';
 import { PauseModal, ResultModal } from './components/PauseAndResultModal';
 import { TitleScreen } from './components/TitleScreen';
@@ -102,14 +103,22 @@ export default function App() {
           setConnectModalOpen(false);
           const selfMember = info.roster.find((m) => m.id === info.localPeerId);
           const team = selfMember?.team ?? 'orange';
+          const selfReady = Boolean(selfMember?.ready);
+          const isHostOrSolo = info.isHost || info.mode === 'solo';
 
-          if (info.lobbyStage === 'weapon_select') {
+          if (!selfReady) {
             if (phaseRef.current !== 'weapon_select') {
               controllerRef.current?.enterWeaponSelect(net.localWeapon, team);
             } else {
               controllerRef.current?.updateShowcaseWeapon(net.localWeapon, team);
             }
-          } else if (info.lobbyStage === 'waiting_room') {
+          } else if (isHostOrSolo) {
+            if (phaseRef.current !== 'host_setup') {
+              controllerRef.current?.enterHostSetup(info.config.stageId);
+            } else {
+              controllerRef.current?.loadStage(info.config.stageId);
+            }
+          } else {
             if (phaseRef.current !== 'waiting_room') {
               controllerRef.current?.enterWaitingRoom(info.localPeerId, info.roster);
             } else {
@@ -262,7 +271,7 @@ export default function App() {
     lobbyState.roster.find((m) => m.id === lobbyState.localPeerId)?.team ?? 'orange';
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden">
+    <main data-state={phase} className="relative h-screen w-screen overflow-hidden">
       <div
         ref={mountRef}
         data-testid="game-canvas-container"
@@ -314,18 +323,31 @@ export default function App() {
         />
       )}
 
+      {phase === 'host_setup' && (
+        <HostSetupScreen
+          mode={lobbyState.mode}
+          roomCode={lobbyState.roomCode}
+          config={lobbyState.config}
+          roster={lobbyState.roster}
+          chatMessages={chatMessages}
+          onUpdateConfig={handleUpdateConfig}
+          onStartMatch={handleStartMatch}
+          onBackToWeaponSelect={() => networkRef.current?.setLocalReady(false)}
+          onBackToTitle={handleBackToTitle}
+          onSendChat={(text) => networkRef.current?.sendChat(text)}
+        />
+      )}
+
       {phase === 'waiting_room' && (
         <WaitingRoomOverlay
           hud={hud}
           mode={lobbyState.mode}
-          isHost={lobbyState.isHost}
           roomCode={lobbyState.roomCode}
           config={lobbyState.config}
           chatMessages={chatMessages}
           muted={muted}
           onToggleMute={toggleMute}
-          onUpdateConfig={handleUpdateConfig}
-          onStartMatch={handleStartMatch}
+          onBackToWeaponSelect={() => networkRef.current?.setLocalReady(false)}
           onBackToTitle={handleBackToTitle}
           onSendChat={(text) => networkRef.current?.sendChat(text)}
           onJoystick={(x, y) => controllerRef.current?.setVirtualJoystick(x, y)}

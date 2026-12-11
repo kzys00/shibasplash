@@ -16,15 +16,15 @@ export const PLAYER_RADIUS = 0.52;
 export const PLAYER_MAX_HP = 100;
 export const PLAYER_MAX_INK = 100;
 
-export const BASE_RUN_SPEED = 9.0;
-export const SWIM_SPEED_OWN_INK = 14.8;
-export const ENEMY_INK_SPEED_MULT = 0.52;
+export const BASE_RUN_SPEED = 11.2;
+export const SWIM_SPEED_OWN_INK = 17.5;
+export const ENEMY_INK_SPEED_MULT = 0.55;
 export const ENEMY_INK_DPS = 18;
-export const INK_REGEN_PASSIVE = 7.5;
-export const INK_REGEN_SWIM_OWN = 48.0;
-export const HP_REGEN_SWIM_OWN = 30.0;
-export const BOMB_INK_COST = 52;
-export const JUMP_VELOCITY = 8.8;
+export const INK_REGEN_PASSIVE = 8.5;
+export const INK_REGEN_SWIM_OWN = 50.0;
+export const HP_REGEN_SWIM_OWN = 32.0;
+export const BOMB_INK_COST = 50;
+export const JUMP_VELOCITY = 11.2;
 export const PLAYER_GRAVITY = 22.0;
 
 export const QUICKPLAY_ROOM_PREFIX = 'shibakashiwa-splash-qp-';
@@ -55,8 +55,28 @@ export function getTeamSpawnPoint(
   return list[Math.abs(slotIndex) % list.length];
 }
 
+export function getStairsSurfaceY(obs: ArenaObstacle, x: number, z: number): number {
+  const startY = obs.baseY ?? 0;
+  const endY = obs.height;
+  const halfW = obs.width * 0.5;
+  const halfD = obs.depth * 0.5;
+  let t = 0;
+  if (obs.slopeDir === 'nx') {
+    t = ((obs.x + halfW) - x) / Math.max(0.01, obs.width);
+  } else if (obs.slopeDir === 'pz') {
+    t = (z - (obs.z - halfD)) / Math.max(0.01, obs.depth);
+  } else if (obs.slopeDir === 'nz') {
+    t = ((obs.z + halfD) - z) / Math.max(0.01, obs.depth);
+  } else {
+    t = (x - (obs.x - halfW)) / Math.max(0.01, obs.width);
+  }
+  const clamped = Math.max(0, Math.min(1, t));
+  return startY + clamped * (endY - startY);
+}
+
 /**
- * TurfGrid stores 0 = neutral, 1 = orange, 2 = cyan, 255 = blocked by non-walkable obstacle footprint.
+ * TurfGrid stores 0 = neutral, 1 = orange, 2 = cyan, 255 = blocked / void.
+ * Supports Layer 0 (1F ground) and optional Layer 1 (2F upper_floor decks).
  */
 export class TurfGrid {
   width: number;
@@ -65,8 +85,11 @@ export class TurfGrid {
   halfD: number;
   cols: number;
   rows: number;
+  upperFloorY?: number;
   cells: Uint8Array;
-  private paintableCount = 0;
+  upperCells: Uint8Array;
+  private paintableLayer0 = 0;
+  private paintableLayer1 = 0;
 
   constructor(stage: StageSpec = getStageSpec('chuo_courtyard')) {
     this.width = stage.width;
@@ -75,7 +98,10 @@ export class TurfGrid {
     this.halfD = stage.depth / 2;
     this.cols = stage.gridCols;
     this.rows = stage.gridRows;
+    this.upperFloorY = stage.upperFloorY;
     this.cells = new Uint8Array(this.cols * this.rows);
+    this.upperCells =
+      this.upperFloorY !== undefined ? new Uint8Array(this.cols * this.rows) : new Uint8Array(0);
     this.markObstacles(stage.obstacles);
   }
 
@@ -86,39 +112,80 @@ export class TurfGrid {
     this.halfD = stage.depth / 2;
     this.cols = stage.gridCols;
     this.rows = stage.gridRows;
+    this.upperFloorY = stage.upperFloorY;
     this.cells = new Uint8Array(this.cols * this.rows);
+    this.upperCells =
+      this.upperFloorY !== undefined ? new Uint8Array(this.cols * this.rows) : new Uint8Array(0);
     this.reset(stage);
   }
 
   private markObstacles(obstacles: ArenaObstacle[]): void {
-    let blocked = 0;
+    let blocked0 = 0;
+    const hasUpper = this.upperFloorY !== undefined && this.upperCells.length > 0;
+    const upperY = this.upperFloorY ?? 999;
+    let paintable1 = 0;
+
+    if (hasUpper) {
+      this.upperCells.fill(255);
+    }
+
     for (let r = 0; r < this.rows; r++) {
       const wz = this.rowToWorldZ(r);
       for (let c = 0; c < this.cols; c++) {
         const wx = this.colToWorldX(c);
-        const inside = obstacles.some(
+        const idx = r * this.cols + c;
+
+        // Ground layer 0 blocked only by non-climbable obstacles touching y=0
+        const inside0 = obstacles.some(
           (obs) =>
             !obs.climbable &&
+            (obs.baseY ?? 0) < 0.8 &&
             Math.abs(wx - obs.x) <= obs.width * 0.5 &&
             Math.abs(wz - obs.z) <= obs.depth * 0.5,
         );
-        if (inside) {
-          this.cells[r * this.cols + c] = 255;
-          blocked++;
+        if (inside0) {
+          this.cells[idx] = 255;
+          blocked0++;
+        }
+
+        // Upper floor layer 1 paintable only inside upper_floor footprints (and not inside 2F walls)
+        if (hasUpper) {
+          const onUpperDeck = obstacles.some(
+            (obs) =>
+              obs.kind === 'upper_floor' &&
+              Math.abs(wx - obs.x) <= obs.width * 0.5 &&
+              Math.abs(wz - obs.z) <= obs.depth * 0.5,
+          );
+          if (onUpperDeck) {
+            const blockedUpper = obstacles.some(
+              (obs) =>
+                !obs.climbable &&
+                obs.height > upperY + 0.15 &&
+                (obs.baseY ?? 0) <= upperY + 0.25 &&
+                Math.abs(wx - obs.x) <= obs.width * 0.5 &&
+                Math.abs(wz - obs.z) <= obs.depth * 0.5,
+            );
+            if (!blockedUpper) {
+              this.upperCells[idx] = 0;
+              paintable1++;
+            }
+          }
         }
       }
     }
-    this.paintableCount = Math.max(1, this.cols * this.rows - blocked);
+    this.paintableLayer0 = Math.max(1, this.cols * this.rows - blocked0);
+    this.paintableLayer1 = paintable1;
   }
 
   reset(stage: StageSpec): void {
     this.cells.fill(0);
+    if (this.upperCells.length > 0) this.upperCells.fill(255);
     this.markObstacles(stage.obstacles);
     for (const sp of stage.orangeSpawns) {
-      this.paintCircle(sp.x, sp.z, 2.2, 'orange');
+      this.paintCircle(sp.x, sp.z, 2.4, 'orange', 0);
     }
     for (const sp of stage.cyanSpawns) {
-      this.paintCircle(sp.x, sp.z, 2.2, 'cyan');
+      this.paintCircle(sp.x, sp.z, 2.4, 'cyan', 0);
     }
   }
 
@@ -140,19 +207,40 @@ export class TurfGrid {
     return ((row + 0.5) / this.rows) * this.depth - this.halfD;
   }
 
-  getCellTeamAt(x: number, z: number): TeamId | null {
+  isUpperLayerHeight(y: number): boolean {
+    return this.upperFloorY !== undefined && this.upperCells.length > 0 && y >= this.upperFloorY - 0.55;
+  }
+
+  hasUpperPaintableAt(x: number, z: number): boolean {
+    if (this.upperCells.length === 0) return false;
+    if (x < -this.halfW || x > this.halfW || z < -this.halfD || z > this.halfD) return false;
+    const c = this.worldXToCol(x);
+    const r = this.worldZToRow(z);
+    return this.upperCells[r * this.cols + c] !== 255;
+  }
+
+  getCellTeamAt(x: number, z: number, y = 0): TeamId | null {
     if (x < -this.halfW || x > this.halfW || z < -this.halfD || z > this.halfD) {
       return null;
     }
     const c = this.worldXToCol(x);
     const r = this.worldZToRow(z);
-    const v = this.cells[r * this.cols + c];
+    const idx = r * this.cols + c;
+    const buf = this.isUpperLayerHeight(y) && this.upperCells[idx] !== 255 ? this.upperCells : this.cells;
+    const v = buf[idx];
     if (v === 1) return 'orange';
     if (v === 2) return 'cyan';
     return null;
   }
 
-  paintCircle(worldX: number, worldZ: number, radius: number, team: TeamId): number {
+  paintCircle(
+    worldX: number,
+    worldZ: number,
+    radius: number,
+    team: TeamId,
+    layer: 0 | 1 = 0,
+  ): number {
+    const targetBuf = layer === 1 && this.upperCells.length > 0 ? this.upperCells : this.cells;
     const val = team === 'orange' ? 1 : 2;
     const minC = Math.max(0, this.worldXToCol(worldX - radius));
     const maxC = Math.min(this.cols - 1, this.worldXToCol(worldX + radius));
@@ -166,12 +254,12 @@ export class TurfGrid {
       const dz = wz - worldZ;
       for (let c = minC; c <= maxC; c++) {
         const idx = r * this.cols + c;
-        if (this.cells[idx] === 255) continue;
+        if (targetBuf[idx] === 255) continue;
         const wx = this.colToWorldX(c);
         const dx = wx - worldX;
         if (dx * dx + dz * dz <= rSq) {
-          if (this.cells[idx] !== val) {
-            this.cells[idx] = val;
+          if (targetBuf[idx] !== val) {
+            targetBuf[idx] = val;
             newlyPainted++;
           }
         }
@@ -188,7 +276,12 @@ export class TurfGrid {
       if (v === 1) orangeCells++;
       else if (v === 2) cyanCells++;
     }
-    const totalPaintable = Math.max(1, this.paintableCount);
+    for (let i = 0; i < this.upperCells.length; i++) {
+      const v = this.upperCells[i];
+      if (v === 1) orangeCells++;
+      else if (v === 2) cyanCells++;
+    }
+    const totalPaintable = Math.max(1, this.paintableLayer0 + this.paintableLayer1);
     const neutralCells = Math.max(0, totalPaintable - orangeCells - cyanCells);
     return {
       orangeCells,
@@ -200,9 +293,13 @@ export class TurfGrid {
     };
   }
 
-  applySnapshot(data: Uint8Array): void {
-    if (data.length !== this.cells.length) return;
-    this.cells.set(data);
+  applySnapshot(data: Uint8Array, upperData?: Uint8Array): void {
+    if (data.length === this.cells.length) {
+      this.cells.set(data);
+    }
+    if (upperData && upperData.length === this.upperCells.length) {
+      this.upperCells.set(upperData);
+    }
   }
 }
 
@@ -215,11 +312,24 @@ export function getSupportHeightAt(
   let supportY = 0;
   for (const obs of obstacles) {
     if (!obs.climbable) continue;
+    if (obs.kind === 'stairs') {
+      if (
+        Math.abs(x - obs.x) <= obs.width * 0.5 + PLAYER_RADIUS * 0.4 &&
+        Math.abs(z - obs.z) <= obs.depth * 0.5 + PLAYER_RADIUS * 0.4
+      ) {
+        const surfY = getStairsSurfaceY(obs, x, z);
+        if (currentY >= surfY - 0.85 && surfY > supportY) {
+          supportY = surfY;
+        }
+      }
+      continue;
+    }
+
     if (
       Math.abs(x - obs.x) <= obs.width * 0.5 + PLAYER_RADIUS * 0.45 &&
       Math.abs(z - obs.z) <= obs.depth * 0.5 + PLAYER_RADIUS * 0.45
     ) {
-      if (currentY >= obs.height - 0.35 && obs.height > supportY) {
+      if (currentY >= obs.height - 0.48 && obs.height > supportY) {
         supportY = obs.height;
       }
     }
@@ -240,11 +350,23 @@ export function resolveObstacleCollision(
   let nz = Math.max(-halfArenaD + radius, Math.min(halfArenaD - radius, z));
 
   for (const obs of stage.obstacles) {
-    // Allow walking onto/over climbable platforms when player feet are near/above top height
-    if (obs.climbable && y >= obs.height - 0.35) {
+    const obsBaseY = obs.baseY ?? 0;
+    // Allow walking underneath elevated floors / bridges / raised walls
+    if (obsBaseY >= y + 1.65) {
       continue;
     }
-    if (y >= obs.height) continue;
+    // Allow walking above obstacle top
+    if (y >= obs.height - 0.08) {
+      continue;
+    }
+    if (obs.kind === 'stairs') {
+      const surfY = getStairsSurfaceY(obs, nx, nz);
+      if (y >= surfY - 0.85) {
+        continue;
+      }
+    } else if (obs.climbable && y >= obs.height - 0.48) {
+      continue;
+    }
 
     const halfW = obs.width * 0.5;
     const halfD = obs.depth * 0.5;
@@ -282,18 +404,20 @@ export function isPointBlockedByObstacle(
   y: number,
   z: number,
   obstacles: ArenaObstacle[],
-): boolean {
+): { blocked: boolean; hitObstacle?: ArenaObstacle } {
   for (const obs of obstacles) {
-    if (y <= obs.height) {
-      if (
-        Math.abs(x - obs.x) <= obs.width * 0.5 &&
-        Math.abs(z - obs.z) <= obs.depth * 0.5
-      ) {
-        return true;
+    const obsBaseY = obs.baseY ?? 0;
+    if (
+      Math.abs(x - obs.x) <= obs.width * 0.5 &&
+      Math.abs(z - obs.z) <= obs.depth * 0.5
+    ) {
+      const maxH = obs.kind === 'stairs' ? getStairsSurfaceY(obs, x, z) : obs.height;
+      if (y >= obsBaseY && y <= maxH) {
+        return { blocked: true, hitObstacle: obs };
       }
     }
   }
-  return false;
+  return { blocked: false };
 }
 
 export interface MovementInput {
@@ -356,13 +480,13 @@ export function stepPlayerState(
   const dirX = len > 1e-4 ? input.moveX / Math.max(1, len) : 0;
   const dirZ = len > 1e-4 ? input.moveZ / Math.max(1, len) : 0;
 
-  const damp = 1 - Math.exp(-14 * dt);
+  const damp = 1 - Math.exp(-15 * dt);
   player.vx += (dirX * targetSpeed - player.vx) * damp;
   player.vz += (dirZ * targetSpeed - player.vz) * damp;
 
   // Coyote time & Jump
   if (player.grounded) {
-    player.coyoteTimer = 0.1;
+    player.coyoteTimer = 0.12;
   } else {
     player.coyoteTimer = Math.max(0, player.coyoteTimer - dt);
   }
@@ -375,7 +499,7 @@ export function stepPlayerState(
     jumped = true;
   }
 
-  // Vertical integration & platform grounding
+  // Vertical integration & multi-floor platform grounding
   player.vy -= PLAYER_GRAVITY * dt;
   player.y += player.vy * dt;
 
@@ -406,9 +530,10 @@ export function stepPlayerState(
     player.ink = Math.min(player.maxInk, player.ink + INK_REGEN_PASSIVE * dt);
   }
 
-  // Enemy ink hazard damage (only when touching the floor near ground level)
+  // Enemy ink hazard damage (on floor at 1F or 2F deck)
+  const onWalkableSurface = Math.abs(player.y - supportY) <= 0.16;
   let diedFromInk = false;
-  if (onEnemyInk && player.y <= 0.15 && player.invulnTimer <= 0) {
+  if (onEnemyInk && onWalkableSurface && player.invulnTimer <= 0) {
     player.hp = Math.max(0, player.hp - ENEMY_INK_DPS * dt);
     if (player.hp <= 0) {
       player.alive = false;
@@ -517,7 +642,7 @@ export function applyMouseLookDelta(
   sensitivityPitch = 0.0022,
 ): { yaw: number; pitch: number } {
   const nextYaw = yaw - dx * sensitivityYaw;
-  const nextPitch = Math.max(-0.45, Math.min(0.52, pitch - dy * sensitivityPitch));
+  const nextPitch = Math.max(-0.88, Math.min(0.58, pitch - dy * sensitivityPitch));
   return { yaw: nextYaw, pitch: nextPitch };
 }
 
@@ -555,7 +680,7 @@ export function decideCpuAction(
     return { moveX: 0, moveZ: 0, yaw: cpu.yaw, pitch: 0, shoot: false, submerge: false, jump: false };
   }
 
-  const floorTeam = turf.getCellTeamAt(cpu.x, cpu.z);
+  const floorTeam = turf.getCellTeamAt(cpu.x, cpu.z, cpu.y);
   const onOwnInk = floorTeam === cpu.team;
   const spec = getWeaponSpec(cpu.weapon);
   const halfW = stage.width * 0.42;
@@ -614,14 +739,14 @@ export function decideCpuAction(
     };
   }
 
-  // Patrol & paint wide campus lanes
+  // Patrol & paint wide campus lanes (steer smoothly around indoor walls & stairs)
   const sign = cpu.team === 'orange' ? 1 : -1;
   let targetX = 0;
   let targetZ = 0;
   if (persona === 'flanker') {
     const t = timeElapsed * 0.45 + cpu.joinedAt;
-    targetX = Math.sin(t) * halfW * 0.85;
-    targetZ = Math.cos(t * 0.8) * halfD * 0.85;
+    targetX = Math.sin(t) * halfW * 0.82;
+    targetZ = Math.cos(t * 0.8) * halfD * 0.82;
   } else if (persona === 'defender') {
     targetX = -sign * halfW * 0.35 + Math.sin(timeElapsed * 0.6) * (halfW * 0.35);
     targetZ = Math.cos(timeElapsed * 0.75 + cpu.joinedAt) * (halfD * 0.75);
@@ -630,8 +755,18 @@ export function decideCpuAction(
     targetZ = Math.sin(timeElapsed * 0.65) * halfD * 0.55;
   }
 
-  const dx = targetX - cpu.x;
-  const dz = targetZ - cpu.z;
+  let dx = targetX - cpu.x;
+  let dz = targetZ - cpu.z;
+  const stuck = Math.hypot(cpu.vx, cpu.vz) < 1.6;
+  if (stuck) {
+    // Rotate wish direction laterally to slip through nearby doorways or climb staircases
+    const rot = ((cpu.joinedAt % 2 === 0 ? 1 : -1) * Math.PI) / 2.2;
+    const rx = dx * Math.cos(rot) - dz * Math.sin(rot);
+    const rz = dx * Math.sin(rot) + dz * Math.cos(rot);
+    dx = rx;
+    dz = rz;
+  }
+
   const yaw = Math.atan2(-dx, -dz);
   const shouldSwim = onOwnInk && cpu.ink < 60 && Math.hypot(dx, dz) > 5 && cpu.weapon !== 'marker_roller';
 
@@ -639,9 +774,9 @@ export function decideCpuAction(
     moveX: dx,
     moveZ: dz,
     yaw,
-    pitch: -0.06,
+    pitch: -0.1,
     shoot: !shouldSwim,
     submerge: shouldSwim,
-    jump: Math.sin(timeElapsed * 3.1 + cpu.joinedAt) > 0.97,
+    jump: stuck || Math.sin(timeElapsed * 3.1 + cpu.joinedAt) > 0.96,
   };
 }

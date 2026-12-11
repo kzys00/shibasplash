@@ -189,7 +189,7 @@ function makeMegaCampusFloorTexture(maxAnisotropy: number): THREE.CanvasTexture 
     ctx.fillRect(wx(x1), wz(z1), wx(x2) - wx(x1), wz(z2) - wz(z1));
   };
 
-  // Base Courtyard Stone Tiles
+  // Base Courtyard Stone Tiles (中庭・交流館・連絡通路)
   rect(-54, -40, 54, 40, '#e3dccb');
   ctx.strokeStyle = 'rgba(130, 118, 98, 0.18)';
   ctx.lineWidth = 1;
@@ -206,27 +206,48 @@ function makeMegaCampusFloorTexture(maxAnisotropy: number): THREE.CanvasTexture 
     ctx.stroke();
   }
 
-  // 中央棟・美術室 (West: x [-54, -22], z [-24, 20])
-  rect(-54, -24, -22, 20, '#d8a66e');
-  // 中学棟 (South: x [-32, 8], z [18, 40])
-  rect(-32, 18, 8, 40, '#e2be8a');
-  // 高校棟 (East: x [22, 54], z [-8, 36])
-  rect(22, -8, 54, 36, '#d19e66');
-  // 大体育館 (North-East: x [18, 54], z [-40, -12])
-  rect(18, -40, 54, -12, '#e2b77a');
+  // 第1グラウンド＆テニスコート (North-West: x [-54, 16], z [-40, -21])
+  rect(-54, -40, 16, -21, '#73b55f');
+  ctx.fillStyle = '#d49a6a';
+  ctx.fillRect(wx(-4), wz(-37), wx(12) - wx(-4), wz(-23) - wz(-37));
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(wx(-2.5), wz(-35.5), wx(10.5) - wx(-2.5), wz(-24.5) - wz(-35.5));
+  ctx.beginPath();
+  ctx.arc(wx(-24), wz(-29), 42, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // カフェテリアテラス (x [-26, 15], z [-21, -13])
+  rect(-26, -21, 15, -13, '#ead6ba');
+
+  // 中央棟・図書室・美術室 (West-South: x [-51, -14], z [-7, 20])
+  rect(-51, -7, -14, 20, '#d8a66e');
+  ctx.fillStyle = 'rgba(58, 110, 124, 0.25)';
+  ctx.fillRect(wx(-50), wz(4), wx(-14) - wx(-50), wz(9) - wz(4));
+
+  // 中学棟 (South: x [-34, 8], z [22, 39])
+  rect(-34, 22, 8, 39, '#e2be8a');
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.fillRect(wx(-33), wz(29), wx(7) - wx(-33), wz(33) - wz(29));
+
+  // 高校棟 (East: x [18, 52], z [-4, 34])
+  rect(18, -4, 52, 34, '#d19e66');
+  ctx.fillStyle = 'rgba(58, 110, 124, 0.22)';
+  ctx.fillRect(wx(20), wz(11), wx(50) - wx(20), wz(16) - wz(11));
+
+  // 大体育館 (North-East: x [16, 52], z [-39, -12])
+  rect(16, -39, 52, -12, '#e2b77a');
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 4;
-  ctx.strokeRect(wx(20), wz(-38), wx(52) - wx(20), wz(-14) - wz(-38));
-  // カフェテリア＆第1グラウンド (North: x [-22, 17], z [-40, -16])
-  rect(-22, -25, 17, -15, '#e8d7bd'); // Cafeteria terrace
-  rect(-22, -40, 17, -25, '#73b55f'); // 1st Ground grass
-  ctx.strokeStyle = '#ffffff';
-  ctx.strokeRect(wx(-18), wz(-38), wx(13) - wx(-18), wz(-26) - wz(-38));
+  ctx.strokeRect(wx(19), wz(-36), wx(49) - wx(19), wz(-15) - wz(-36));
+  ctx.beginPath();
+  ctx.arc(wx(34), wz(-25.5), 32, 0, Math.PI * 2);
+  ctx.stroke();
 
   // Paved walkways connecting all buildings cleanly
   ctx.fillStyle = '#c5ccd4';
-  ctx.fillRect(wx(-24), wz(-16), wx(-21) - wx(-24), wz(20) - wz(-16));
-  ctx.fillRect(wx(21), wz(-12), wx(24) - wx(21), wz(30) - wz(-12));
+  ctx.fillRect(wx(-15), wz(-13), wx(-12) - wx(-15), wz(23) - wz(-13));
+  ctx.fillRect(wx(15), wz(-13), wx(18.5) - wx(15), wz(30) - wz(-13));
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -319,31 +340,108 @@ function makeContactShadowTexture(): THREE.CanvasTexture {
 
 function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.Group {
   const group = new THREE.Group();
-  group.position.set(obs.x, 0, obs.z);
+  const baseY = obs.baseY ?? 0;
+  const localH = Math.max(0.2, obs.height - baseY);
+  group.position.set(obs.x, baseY, obs.z);
 
   const woodMat = new THREE.MeshStandardMaterial({ color: 0xc58b4e, roughness: 0.72, metalness: 0.04 });
   const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x7c4f2b, roughness: 0.78, metalness: 0.05 });
   const metalMat = new THREE.MeshStandardMaterial({ color: 0x6c7a89, roughness: 0.28, metalness: 0.75 });
   const creamMat = new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.65, metalness: 0.02 });
 
-  if (obs.kind === 'desk') {
+  if (obs.kind === 'stairs') {
+    const steps = 10;
+    const isAlongX = obs.slopeDir === 'px' || obs.slopeDir === 'nx';
+    const stepH = localH / steps;
+    const stepLen = (isAlongX ? obs.width : obs.depth) / steps;
+    const stairStepMat = new THREE.MeshStandardMaterial({ color: 0xd9c2a3, roughness: 0.76 });
+    const stairNoseMat = new THREE.MeshStandardMaterial({ color: 0xf4a261, roughness: 0.48 });
+
+    for (let s = 0; s < steps; s++) {
+      const h = stepH * (s + 1);
+      const fracPos = -0.5 + (s + 0.5) / steps;
+      const dirSign = obs.slopeDir === 'nx' || obs.slopeDir === 'nz' ? -1 : 1;
+      const offset = fracPos * (isAlongX ? obs.width : obs.depth) * dirSign;
+
+      const treadW = isAlongX ? stepLen * 1.04 : obs.width * 0.92;
+      const treadD = isAlongX ? obs.depth * 0.92 : stepLen * 1.04;
+      const tread = new THREE.Mesh(new THREE.BoxGeometry(treadW, h, treadD), stairStepMat);
+      tread.position.set(isAlongX ? offset : 0, h * 0.5, isAlongX ? 0 : offset);
+      group.add(tread);
+
+      const nose = new THREE.Mesh(
+        new THREE.BoxGeometry(isAlongX ? stepLen * 0.22 : treadW, 0.05, isAlongX ? treadD : stepLen * 0.22),
+        stairNoseMat,
+      );
+      nose.position.set(isAlongX ? offset : 0, h + 0.015, isAlongX ? 0 : offset);
+      group.add(nose);
+    }
+
+    // Side stringer handrails
+    const railSideMat = new THREE.MeshStandardMaterial({ color: 0x2b3a4a, roughness: 0.4, metalness: 0.45 });
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(
+        new THREE.BoxGeometry(
+          isAlongX ? obs.width : 0.16,
+          0.16,
+          isAlongX ? 0.16 : obs.depth,
+        ),
+        railSideMat,
+      );
+      const angle = Math.atan2(localH, isAlongX ? obs.width : obs.depth);
+      const slopeSign = obs.slopeDir === 'nx' || obs.slopeDir === 'nz' ? -1 : 1;
+      if (isAlongX) {
+        rail.position.set(0, localH * 0.5 + 0.65, side * (obs.depth * 0.48));
+        rail.rotation.z = angle * slopeSign;
+      } else {
+        rail.position.set(side * (obs.width * 0.48), localH * 0.5 + 0.65, 0);
+        rail.rotation.x = -angle * slopeSign;
+      }
+      group.add(rail);
+    }
+  } else if (obs.kind === 'upper_floor') {
+    const slabMat = new THREE.MeshStandardMaterial({ color: 0xe6dac6, roughness: 0.72, metalness: 0.03 });
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(obs.width, localH, obs.depth), slabMat);
+    slab.position.y = localH * 0.5;
+    group.add(slab);
+
+    const trim = new THREE.Mesh(
+      new THREE.BoxGeometry(obs.width + 0.14, 0.12, obs.depth + 0.14),
+      new THREE.MeshStandardMaterial({ color: 0x3b4d63, roughness: 0.55 }),
+    );
+    trim.position.y = localH - 0.06;
+    group.add(trim);
+
+    // Subtle structural pillars at extreme corners extending down to 1F ground (purely decorative)
+    if (baseY >= 2.0 && obs.width >= 6 && obs.depth >= 6) {
+      const pillarH = baseY;
+      const pillarGeo = new THREE.CylinderGeometry(0.18, 0.2, pillarH, 10);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const col = new THREE.Mesh(pillarGeo, metalMat);
+          col.position.set(sx * (obs.width * 0.46), -pillarH * 0.5, sz * (obs.depth * 0.46));
+          group.add(col);
+        }
+      }
+    }
+  } else if (obs.kind === 'desk') {
     const top = new THREE.Mesh(new THREE.BoxGeometry(obs.width, 0.14, obs.depth), woodMat);
-    top.position.y = obs.height - 0.07;
+    top.position.y = localH - 0.07;
     group.add(top);
 
-    const legGeo = new THREE.CylinderGeometry(0.06, 0.06, obs.height - 0.14, 8);
+    const legGeo = new THREE.CylinderGeometry(0.06, 0.06, Math.max(0.2, localH - 0.14), 8);
     const lx = obs.width * 0.42;
     const lz = obs.depth * 0.38;
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const leg = new THREE.Mesh(legGeo, metalMat);
-        leg.position.set(sx * lx, (obs.height - 0.14) * 0.5, sz * lz);
+        leg.position.set(sx * lx, Math.max(0.1, (localH - 0.14) * 0.5), sz * lz);
         group.add(leg);
       }
     }
 
     const pad = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.05, 0.72), creamMat);
-    pad.position.set(-0.55, obs.height + 0.025, 0.1);
+    pad.position.set(-0.55, localH + 0.025, 0.1);
     pad.rotation.y = 0.15;
     group.add(pad);
 
@@ -351,7 +449,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
       new THREE.CylinderGeometry(0.2, 0.16, 0.3, 10),
       new THREE.MeshStandardMaterial({ color: 0xffb703, roughness: 0.3, metalness: 0.2 }),
     );
-    bucket.position.set(0.75, obs.height + 0.15, -0.15);
+    bucket.position.set(0.75, localH + 0.15, -0.15);
     group.add(bucket);
   } else if (obs.kind === 'easel') {
     const legGeo = new THREE.BoxGeometry(0.11, 1.85, 0.11);
@@ -390,7 +488,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     group.add(artBlob);
   } else if (obs.kind === 'tobibako') {
     const tiers = 5;
-    const tierH = (obs.height - 0.22) / tiers;
+    const tierH = (localH - 0.22) / tiers;
     for (let i = 0; i < tiers; i++) {
       const frac = 1 - i * 0.08;
       const shade = i % 2 === 0 ? 0xd49a5a : 0xc08245;
@@ -405,7 +503,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
       new THREE.BoxGeometry(obs.width * 0.62, 0.22, obs.depth * 0.62),
       new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.55 }),
     );
-    cushion.position.y = obs.height - 0.11;
+    cushion.position.y = localH - 0.11;
     group.add(cushion);
   } else if (obs.kind === 'bench') {
     const base = new THREE.Mesh(
@@ -437,66 +535,66 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     plinth.position.y = 0.225;
     group.add(plinth);
     const shaft = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width * 0.84, obs.height - 0.75, obs.depth * 0.84),
+      new THREE.BoxGeometry(obs.width * 0.84, Math.max(0.4, localH - 0.75), obs.depth * 0.84),
       creamMat,
     );
-    shaft.position.y = 0.45 + (obs.height - 0.75) * 0.5;
+    shaft.position.y = 0.45 + Math.max(0.4, localH - 0.75) * 0.5;
     group.add(shaft);
     const cap = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width * 1.04, 0.3, obs.depth * 1.04),
       new THREE.MeshStandardMaterial({ color: 0xd97742, roughness: 0.6 }),
     );
-    cap.position.y = obs.height - 0.15;
+    cap.position.y = localH - 0.15;
     group.add(cap);
   } else if (obs.kind === 'blackboard') {
     const frame = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width * 0.9, obs.height, obs.depth),
+      new THREE.BoxGeometry(obs.width * 0.9, localH, obs.depth),
       woodMat,
     );
-    frame.position.y = obs.height * 0.5;
+    frame.position.y = localH * 0.5;
     group.add(frame);
 
     const board = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width + 0.05, obs.height * 0.72, obs.depth * 0.92),
+      new THREE.BoxGeometry(obs.width + 0.05, localH * 0.72, obs.depth * 0.92),
       new THREE.MeshStandardMaterial({ color: 0x1d4d3a, roughness: 0.82 }),
     );
-    board.position.y = obs.height * 0.58;
+    board.position.y = localH * 0.58;
     group.add(board);
 
     const chalkLedge = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width + 0.22, 0.09, obs.depth * 0.95),
       metalMat,
     );
-    chalkLedge.position.y = obs.height * 0.22;
+    chalkLedge.position.y = localH * 0.22;
     group.add(chalkLedge);
   } else if (obs.kind === 'locker') {
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width, obs.height, obs.depth),
+      new THREE.BoxGeometry(obs.width, localH, obs.depth),
       new THREE.MeshStandardMaterial({ color: 0x718096, roughness: 0.52, metalness: 0.35 }),
     );
-    body.position.y = obs.height * 0.5;
+    body.position.y = localH * 0.5;
     group.add(body);
 
     const count = Math.max(3, Math.round(obs.width / 0.95));
     const doorW = (obs.width - 0.25) / count;
     for (let i = 0; i < count; i++) {
       const door = new THREE.Mesh(
-        new THREE.BoxGeometry(doorW * 0.88, obs.height * 0.84, obs.depth + 0.04),
+        new THREE.BoxGeometry(doorW * 0.88, localH * 0.84, obs.depth + 0.04),
         new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? 0xa0aec0 : 0x90a0b5, roughness: 0.45, metalness: 0.3 }),
       );
-      door.position.set(-obs.width * 0.5 + 0.125 + doorW * (i + 0.5), obs.height * 0.5, 0);
+      door.position.set(-obs.width * 0.5 + 0.125 + doorW * (i + 0.5), localH * 0.5, 0);
       group.add(door);
     }
   } else if (obs.kind === 'goal') {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, obs.height - 0.5, 10), metalMat);
-    pole.position.set(0, (obs.height - 0.5) * 0.5, 0);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, localH - 0.5, 10), metalMat);
+    pole.position.set(0, (localH - 0.5) * 0.5, 0);
     group.add(pole);
 
     const board = new THREE.Mesh(
       new THREE.BoxGeometry(0.14, 1.35, 2.0),
       new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25 }),
     );
-    board.position.set(obs.x < 0 ? 0.35 : -0.35, obs.height - 0.75, 0);
+    board.position.set(obs.x < 0 ? 0.35 : -0.35, localH - 0.75, 0);
     group.add(board);
 
     const rim = new THREE.Mesh(
@@ -504,11 +602,11 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
       new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.35 }),
     );
     rim.rotation.x = Math.PI / 2;
-    rim.position.set(obs.x < 0 ? 0.85 : -0.85, obs.height - 1.12, 0);
+    rim.position.set(obs.x < 0 ? 0.85 : -0.85, localH - 1.12, 0);
     group.add(rim);
   } else if (obs.kind === 'bleacher') {
     const steps = 3;
-    const stepH = obs.height / steps;
+    const stepH = localH / steps;
     const stepD = obs.depth / steps;
     for (let s = 0; s < steps; s++) {
       const bench = new THREE.Mesh(
@@ -519,17 +617,17 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
       group.add(bench);
     }
   } else if (obs.kind === 'cafetable') {
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, obs.height - 0.14, 10), metalMat);
-    stem.position.y = (obs.height - 0.14) * 0.5;
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, localH - 0.14, 10), metalMat);
+    stem.position.y = (localH - 0.14) * 0.5;
     group.add(stem);
 
     const top = new THREE.Mesh(new THREE.CylinderGeometry(obs.width * 0.52, obs.width * 0.52, 0.14, 16), creamMat);
-    top.position.y = obs.height - 0.07;
+    top.position.y = localH - 0.07;
     group.add(top);
 
     // Cheerful school parasol pole + canopy high above so view stays open
     const paraPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.3, 8), metalMat);
-    paraPole.position.y = obs.height + 1.15;
+    paraPole.position.y = localH + 1.15;
     group.add(paraPole);
 
     const canopy = new THREE.Mesh(
@@ -539,90 +637,98 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
         roughness: 0.6,
       }),
     );
-    canopy.position.y = obs.height + 2.25;
+    canopy.position.y = localH + 2.25;
     group.add(canopy);
   } else if (obs.kind === 'net') {
-    const postGeo = new THREE.CylinderGeometry(0.08, 0.1, obs.height + 0.1, 8);
+    const postGeo = new THREE.CylinderGeometry(0.08, 0.1, localH + 0.1, 8);
     const postN = new THREE.Mesh(postGeo, metalMat);
-    postN.position.set(0, (obs.height + 0.1) * 0.5, -obs.depth * 0.48);
+    postN.position.set(0, (localH + 0.1) * 0.5, -obs.depth * 0.48);
     group.add(postN);
     const postS = new THREE.Mesh(postGeo, metalMat);
-    postS.position.set(0, (obs.height + 0.1) * 0.5, obs.depth * 0.48);
+    postS.position.set(0, (localH + 0.1) * 0.5, obs.depth * 0.48);
     group.add(postS);
 
     const tape = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, obs.depth), creamMat);
-    tape.position.y = obs.height - 0.06;
+    tape.position.y = localH - 0.06;
     group.add(tape);
 
     const mesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, obs.height - 0.25, obs.depth * 0.96),
+      new THREE.BoxGeometry(0.08, localH - 0.25, obs.depth * 0.96),
       new THREE.MeshStandardMaterial({ color: 0x1e293b, transparent: true, opacity: 0.62, roughness: 0.9 }),
     );
-    mesh.position.y = obs.height * 0.5;
+    mesh.position.y = localH * 0.5;
     group.add(mesh);
   } else if (obs.kind === 'platform') {
     const body = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width, obs.height - 0.12, obs.depth),
+      new THREE.BoxGeometry(obs.width, Math.max(0.2, localH - 0.12), obs.depth),
       new THREE.MeshStandardMaterial({ color: 0xd9a066, roughness: 0.7 }),
     );
-    body.position.y = (obs.height - 0.12) * 0.5;
+    body.position.y = Math.max(0.1, (localH - 0.12) * 0.5);
     group.add(body);
 
     const rim = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width + 0.12, 0.14, obs.depth + 0.12),
       new THREE.MeshStandardMaterial({ color: 0x264653, roughness: 0.5 }),
     );
-    rim.position.y = obs.height - 0.06;
+    rim.position.y = localH - 0.06;
     group.add(rim);
   } else if (obs.kind === 'building_wall') {
     const base = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width, obs.height * 0.34, obs.depth),
+      new THREE.BoxGeometry(obs.width, localH * 0.34, obs.depth),
       woodMat,
     );
-    base.position.y = obs.height * 0.17;
+    base.position.y = localH * 0.17;
     group.add(base);
 
     const upper = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width * 0.96, obs.height * 0.56, obs.depth * 0.99),
+      new THREE.BoxGeometry(obs.width * 0.96, localH * 0.56, obs.depth * 0.99),
       creamMat,
     );
-    upper.position.y = obs.height * 0.62;
+    upper.position.y = localH * 0.62;
     group.add(upper);
 
     const windowBand = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width + 0.05, obs.height * 0.24, obs.depth * 0.82),
+      new THREE.BoxGeometry(obs.width + 0.05, localH * 0.22, obs.depth * 0.82),
       new THREE.MeshStandardMaterial({ color: 0x8ecae6, roughness: 0.25, metalness: 0.1 }),
     );
-    windowBand.position.y = obs.height * 0.66;
+    windowBand.position.y = localH * 0.66;
     group.add(windowBand);
 
     const trim = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width + 0.08, 0.18, obs.depth + 0.08),
       new THREE.MeshStandardMaterial({ color: 0x3b4d63, roughness: 0.6 }),
     );
-    trim.position.y = obs.height - 0.09;
+    trim.position.y = localH - 0.09;
     group.add(trim);
   } else {
-    // Low brick-and-tile campus cover wall
+    // Low brick-and-tile campus cover wall / 2F safety railing
+    const isRail = baseY >= 2.0;
+    const plinthH = Math.min(0.35, localH * 0.3);
     const plinth = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width, 0.35, obs.depth),
-      new THREE.MeshStandardMaterial({ color: 0x7a8594, roughness: 0.85 }),
+      new THREE.BoxGeometry(obs.width, plinthH, obs.depth),
+      new THREE.MeshStandardMaterial({ color: isRail ? 0x3b4d63 : 0x7a8594, roughness: 0.85 }),
     );
-    plinth.position.y = 0.175;
+    plinth.position.y = plinthH * 0.5;
     group.add(plinth);
 
+    const bodyH = Math.max(0.15, localH - plinthH - 0.16);
     const wallBody = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width * 0.94, obs.height - 0.52, obs.depth * 0.92),
-      new THREE.MeshStandardMaterial({ color: 0xd47a55, roughness: 0.72 }),
+      new THREE.BoxGeometry(obs.width * 0.94, bodyH, obs.depth * 0.92),
+      new THREE.MeshStandardMaterial({
+        color: isRail ? 0x8ecae6 : 0xd47a55,
+        roughness: isRail ? 0.3 : 0.72,
+        transparent: isRail,
+        opacity: isRail ? 0.72 : 1.0,
+      }),
     );
-    wallBody.position.y = 0.35 + (obs.height - 0.52) * 0.5;
+    wallBody.position.y = plinthH + bodyH * 0.5;
     group.add(wallBody);
 
     const coping = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width * 1.04, 0.18, obs.depth * 1.04),
+      new THREE.BoxGeometry(obs.width * 1.04, 0.16, obs.depth * 1.04),
       creamMat,
     );
-    coping.position.y = obs.height - 0.09;
+    coping.position.y = localH - 0.08;
     group.add(coping);
   }
 
@@ -1006,7 +1112,7 @@ export function createFloatingWeaponShowcase(
 ): FloatingWeaponShowcase {
   const root = new THREE.Group();
   const holder = new THREE.Group();
-  holder.scale.setScalar(3.2);
+  holder.scale.setScalar(2.05);
   root.add(holder);
 
   const teamMat = new THREE.MeshStandardMaterial({
@@ -1023,7 +1129,7 @@ export function createFloatingWeaponShowcase(
   holder.add(dummyMuzzle);
 
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(1.4, 1.65, 36),
+    new THREE.RingGeometry(1.0, 1.18, 36),
     new THREE.MeshBasicMaterial({
       color: TEAM_COLORS[initialTeam].num,
       side: THREE.DoubleSide,
@@ -1032,7 +1138,7 @@ export function createFloatingWeaponShowcase(
     }),
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.y = -0.95;
+  ring.position.y = -0.68;
   root.add(ring);
 
   const applyWeapon = (weapon: WeaponId, team: TeamId) => {
@@ -1049,7 +1155,7 @@ export function createFloatingWeaponShowcase(
     update(nowSec: number) {
       holder.rotation.y = nowSec * 0.9;
       holder.rotation.z = Math.sin(nowSec * 1.4) * 0.08;
-      holder.position.y = Math.sin(nowSec * 2.2) * 0.18;
+      holder.position.y = Math.sin(nowSec * 2.2) * 0.12;
     },
     dispose() {
       root.traverse((obj) => {
@@ -1068,6 +1174,8 @@ export interface BuiltCampusScene {
   turfCanvas: HTMLCanvasElement;
   turfTexture: THREE.CanvasTexture;
   turfOverlayMesh: THREE.Mesh;
+  upperTurfCanvas?: HTMLCanvasElement;
+  upperTurfTexture?: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -1288,12 +1396,62 @@ export function buildStageEnvironment(
     stageGroup.add(rail);
   }
 
-  // Playable Stage Cover Obstacles
+  // Playable Stage Cover Obstacles & Multi-Floor Decks
   for (const obs of stage.obstacles) {
     stageGroup.add(buildObstacleGroup(obs, shadowsEnabled));
   }
 
-  // Surrounding Shiba-Kashiwa Campus Landmarks scaled outside stage perimeter
+  // Optional 2F Upper-Floor Glossy Ink Canvas Overlay
+  let upperTurfCanvas: HTMLCanvasElement | undefined;
+  let upperTurfTexture: THREE.CanvasTexture | undefined;
+  if (stage.upperFloorY !== undefined) {
+    upperTurfCanvas = document.createElement('canvas');
+    upperTurfCanvas.width = turfCanvas.width;
+    upperTurfCanvas.height = turfCanvas.height;
+    upperTurfTexture = new THREE.CanvasTexture(upperTurfCanvas);
+    upperTurfTexture.colorSpace = THREE.SRGBColorSpace;
+    upperTurfTexture.anisotropy = maxAnisotropy;
+    disposables.push(upperTurfTexture);
+
+    const upperOverlayMat = new THREE.MeshPhysicalMaterial({
+      map: upperTurfTexture,
+      transparent: true,
+      roughness: 0.24,
+      metalness: 0.02,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.18,
+      envMapIntensity: 0.55,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    for (const obs of stage.obstacles) {
+      if (obs.kind !== 'upper_floor') continue;
+      const geo = new THREE.PlaneGeometry(obs.width, obs.depth);
+      const posAttr = geo.attributes.position;
+      const uvAttr = geo.attributes.uv;
+      for (let i = 0; i < posAttr.count; i++) {
+        const lx = posAttr.getX(i);
+        const ly = posAttr.getY(i);
+        const worldX = obs.x + lx;
+        const worldZ = obs.z - ly;
+        const u = (worldX + halfW) / stage.width;
+        const v = 1 - (worldZ + halfD) / stage.depth;
+        uvAttr.setXY(i, u, v);
+      }
+      uvAttr.needsUpdate = true;
+      const upperMesh = new THREE.Mesh(geo, upperOverlayMat);
+      upperMesh.rotation.x = -Math.PI / 2;
+      upperMesh.position.set(obs.x, obs.height + 0.025, obs.z);
+      upperMesh.renderOrder = 2;
+      upperMesh.receiveShadow = shadowsEnabled;
+      stageGroup.add(upperMesh);
+    }
+  }
+
+  // Surrounding Shiba-Kashiwa Campus Landmarks faithfully arranged outside arena footprint (PDF Pages 1-2)
   const creamFacade = makeFacadeWindowTexture(maxAnisotropy, '#f2ece1');
   const warmFacade = makeFacadeWindowTexture(maxAnisotropy, '#eadbc8');
   disposables.push(creamFacade, warmFacade);
@@ -1351,24 +1509,41 @@ export function buildStageEnvironment(
   const padX = halfW + 10;
   const padZ = halfD + 10;
 
-  // Place iconic Shiba-Kashiwa campus buildings cleanly outside arena footprint
-  addBuilding(-padX - 4, 0, 12, 13, stage.depth * 0.9, 0, 0x5c6b73, creamFacade, false, '中央棟');
-  addBuilding(-padX + 4, padZ + 2, 14, 10, 14, 0.15, 0x6b705c, warmFacade, true, '図書館');
-  addBuilding(-10, padZ + 3, 22, 11, 12, 0, 0x7a6c5d, creamFacade, false, 'ホール棟');
-  addBuilding(padX + 4, 2, 12, 19, stage.depth * 0.85, 0, 0x455a64, creamFacade, false, '高校棟');
+  // PDF Page 1-2 Outer Campus Landmarks
+  addBuilding(-padX - 4, 0, 12, 13, stage.depth * 0.85, 0, 0x5c6b73, creamFacade, false, '中央棟');
+  addBuilding(-padX + 2, padZ + 2, 14, 10, 14, 0.18, 0x6b705c, warmFacade, true, '図書館');
+  addBuilding(-padX - 6, -padZ + 4, 9, 7, 11, 0, 0x6b705c, warmFacade, true, 'クラブ棟');
+  addBuilding(-12, padZ + 4, 22, 11, 12, 0, 0x7a6c5d, creamFacade, false, 'ホール棟');
+  addBuilding(padX + 4, 4, 12, 19, stage.depth * 0.82, 0, 0x455a64, creamFacade, false, '高校棟');
+  addBuilding(padX + 12, -4, 14, 7.5, 18, -0.15, 0x3b82f6, creamFacade, true, 'プール');
+  addBuilding(padX - 6, padZ + 8, 16, 9, 12, 0, 0x6b705c, warmFacade, true, '小体育館');
+  addBuilding(padX - 8, padZ + 24, 12, 5.5, 9, 0, 0x7c4f2b, warmFacade, true, '弓道場');
   addBuilding(-8, -padZ - 3, 22, 6.5, 10, -0.06, 0xc97b53, warmFacade, false, 'カフェテリア');
-  addBuilding(16, -padZ - 4, 10, 8.5, 10, Math.PI / 4, 0x52796f, creamFacade, true, '交流館');
+  addBuilding(14, -padZ - 4, 10, 8.5, 10, Math.PI / 4, 0x52796f, creamFacade, true, '交流館');
   addBuilding(padX + 2, -padZ - 4, 20, 11, 18, -0.35, 0x6c757d, warmFacade, true, '大体育館');
 
-  // If mega_campus, also place interior zone floating signs so players know each wing!
+  // Southern 2nd / 3rd Ground athletic fields (PDF Page 1)
+  const southGround = new THREE.Mesh(
+    new THREE.PlaneGeometry(stage.width + 24, 34),
+    new THREE.MeshStandardMaterial({ color: 0xd6b88e, roughness: 0.92 }),
+  );
+  southGround.rotation.x = -Math.PI / 2;
+  southGround.position.set(0, -0.06, padZ + 32);
+  stageGroup.add(southGround);
+  const g3Sign = makeSignSprite('第2・第3グラウンド', '#4ea854');
+  disposables.push(g3Sign.tex);
+  g3Sign.sprite.position.set(0, 5.5, padZ + 32);
+  stageGroup.add(g3Sign.sprite);
+
+  // If mega_campus, place floating signs above each indoor wing & ground area
   if (stage.id === 'mega_campus') {
     const zoneSigns: Array<[number, number, number, string, string]> = [
-      [-34, 7.6, -2, '中央棟・美術室', '#ff5a1f'],
-      [-10, 7.6, 28, '中学棟コモンズ', '#00b4d8'],
-      [34, 7.6, 12, '高校棟 教室', '#ffb703'],
-      [34, 7.6, -26, '大体育館エリア', '#2ec4b6'],
-      [-4, 7.6, -28, 'カフェ＆第1グラウンド', '#4ea854'],
-      [0, 6.8, 0, '中庭＆交流館', '#ff5a1f'],
+      [-34, 8.2, 6, '中央棟・美術室 (1F/2F)', '#ff5a1f'],
+      [-14, 8.2, 31, '中学棟コモンズ (1F/2F)', '#00b4d8'],
+      [35, 8.2, 12, '高校棟 教室 (1F/2F)', '#ffb703'],
+      [35, 8.2, -26, '大体育館 (2F観客席)', '#2ec4b6'],
+      [-10, 7.2, -29, 'カフェ＆第1グラウンド', '#4ea854'],
+      [4, 7.2, 0, '中庭＆交流館ブリッジ', '#ff5a1f'],
     ];
     for (const [sx, sy, sz, label, col] of zoneSigns) {
       const { sprite, tex } = makeSignSprite(label, col);
@@ -1460,6 +1635,8 @@ export function buildStageEnvironment(
     turfCanvas,
     turfTexture,
     turfOverlayMesh,
+    upperTurfCanvas,
+    upperTurfTexture,
     dispose() {
       scene.remove(stageGroup);
       disposables.forEach((d) => d.dispose());

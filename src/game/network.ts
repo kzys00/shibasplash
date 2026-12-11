@@ -3,7 +3,6 @@ import {
   MAX_ROOM_PLAYERS,
   PRIVATE_ROOM_PREFIX,
   QUICKPLAY_ROOM_PREFIX,
-  areAllHumansReady,
   assignBalancedTeam,
   buildCpuMembers,
   generateRoomCode,
@@ -47,6 +46,7 @@ export type NetPacket =
       inMatch: boolean;
       timeRemaining: number;
       turfCells?: number[];
+      upperTurfCells?: number[];
       chatHistory: ChatMessage[];
     }
   | {
@@ -136,6 +136,7 @@ export type NetPacket =
   | {
       type: 'paint_event';
       x: number;
+      y?: number;
       z: number;
       radius: number;
       team: TeamId;
@@ -153,6 +154,7 @@ export type NetPacket =
   | {
       type: 'turf_sync';
       cells: number[];
+      upperCells?: number[];
     }
   | {
       type: 'chat';
@@ -192,7 +194,7 @@ export interface NetworkCallbacks {
     config: MatchConfig,
     roster: RosterMember[],
     timeRemaining: number,
-    turfSnapshot?: Uint8Array,
+    turfSnapshot?: { cells: Uint8Array; upperCells?: Uint8Array },
   ) => void;
   onError: (message: string) => void;
 }
@@ -225,7 +227,7 @@ export class PeerNetworkManager {
   roster: RosterMember[] = [];
   config: MatchConfig = { stageId: 'chuo_courtyard', durationSec: 90, cpuCount: 3, mode: 'solo' };
   chatHistory: ChatMessage[] = [];
-  private currentTurfProvider: (() => Uint8Array) | null = null;
+  private currentTurfProvider: (() => { cells: Uint8Array; upperCells?: Uint8Array }) | null = null;
   private heartbeatTimer: number | null = null;
   private lastHostSeenAt = 0;
   private destroyed = false;
@@ -234,7 +236,7 @@ export class PeerNetworkManager {
     this.callbacks = callbacks;
   }
 
-  setTurfProvider(fn: () => Uint8Array): void {
+  setTurfProvider(fn: () => { cells: Uint8Array; upperCells?: Uint8Array }): void {
     this.currentTurfProvider = fn;
   }
 
@@ -268,14 +270,13 @@ export class PeerNetworkManager {
     );
 
     if (this.isHost || this.mode === 'solo') {
-      if (this.lobbyStage === 'weapon_select' && areAllHumansReady(this.roster)) {
-        this.lobbyStage = 'waiting_room';
-      }
+      this.lobbyStage = ready ? 'host_setup' : 'weapon_select';
       if (this.mode !== 'solo') {
         this.broadcastRoster();
       }
       this.emitLobby();
     } else if (this.hostConn && this.hostConn.open) {
+      this.lobbyStage = ready ? 'waiting_room' : 'weapon_select';
       this.emitLobby();
       this.hostConn.send({ type: 'ready_change', id: this.localPeerId, ready } satisfies NetPacket);
     }
@@ -623,7 +624,8 @@ export class PeerNetworkManager {
           window.clearTimeout(timeout);
           this.roster = pkt.roster;
           this.config = pkt.config;
-          this.lobbyStage = pkt.lobbyStage || 'weapon_select';
+          const selfMember = pkt.roster.find((m) => m.id === this.localPeerId);
+          this.lobbyStage = selfMember?.ready ? 'waiting_room' : 'weapon_select';
           this.inMatch = pkt.inMatch;
           this.timeRemaining = pkt.timeRemaining;
           this.chatHistory = pkt.chatHistory;
@@ -631,7 +633,12 @@ export class PeerNetworkManager {
           this.emitLobby();
           this.callbacks.onStatus('接続完了');
           if (pkt.inMatch) {
-            const snap = pkt.turfCells ? new Uint8Array(pkt.turfCells) : undefined;
+            const snap = pkt.turfCells
+              ? {
+                  cells: new Uint8Array(pkt.turfCells),
+                  upperCells: pkt.upperTurfCells ? new Uint8Array(pkt.upperTurfCells) : undefined,
+                }
+              : undefined;
             this.callbacks.onMatchStart(pkt.config, pkt.roster, pkt.timeRemaining, snap);
           }
           resolve();
@@ -689,7 +696,7 @@ export class PeerNetworkManager {
           name: pkt.name.slice(0, 12) || 'ゲスト',
           team,
           weapon: pkt.weapon || 'pen_shooter',
-          ready: this.lobbyStage === 'waiting_room',
+          ready: false,
           isHost: false,
           isCpu: false,
           joinedAt: pkt.joinedAt || Date.now(),
@@ -697,20 +704,21 @@ export class PeerNetworkManager {
         const updatedHumans = [...humans, newMember];
         this.roster = [...updatedHumans, ...buildCpuMembers(updatedHumans, this.config.cpuCount)];
 
-        const turfCells =
-          this.inMatch && this.currentTurfProvider
-            ? Array.from(this.currentTurfProvider())
-            : undefined;
+        const turfSnap = this.inMatch && this.currentTurfProvider ? this.currentTurfProvider() : undefined;
 
         conn.send({
           type: 'welcome',
           assignedTeam: team,
           roster: this.roster,
           config: this.config,
-          lobbyStage: this.lobbyStage,
+          lobbyStage: 'weapon_select',
           inMatch: this.inMatch,
           timeRemaining: this.timeRemaining,
-          turfCells,
+          turfCells: turfSnap ? Array.from(turfSnap.cells) : undefined,
+          upperTurfCells:
+            turfSnap?.upperCells && turfSnap.upperCells.length > 0
+              ? Array.from(turfSnap.upperCells)
+              : undefined,
           chatHistory: this.chatHistory.slice(-20),
         } satisfies NetPacket);
 
@@ -765,9 +773,6 @@ export class PeerNetworkManager {
       this.roster = this.roster.map((m) =>
         m.id === fromPeerId ? { ...m, ready: pkt.ready } : m,
       );
-      if (this.lobbyStage === 'weapon_select' && areAllHumansReady(this.roster)) {
-        this.lobbyStage = 'waiting_room';
-      }
       this.broadcastRoster();
       this.emitLobby();
       return;
@@ -801,8 +806,13 @@ export class PeerNetworkManager {
     if (pkt.type === 'roster_update') {
       this.roster = pkt.roster;
       this.config = pkt.config;
-      this.lobbyStage = pkt.lobbyStage || this.lobbyStage;
       this.isHost = pkt.hostId === this.localPeerId;
+      const selfMember = pkt.roster.find((m) => m.id === this.localPeerId);
+      if (this.isHost) {
+        this.lobbyStage = selfMember?.ready ? 'host_setup' : 'weapon_select';
+      } else {
+        this.lobbyStage = selfMember?.ready ? 'waiting_room' : 'weapon_select';
+      }
       this.emitLobby();
       return;
     }
@@ -866,6 +876,8 @@ export class PeerNetworkManager {
 
     if (nextHost.id === this.localPeerId) {
       this.isHost = true;
+      const selfMember = this.roster.find((m) => m.id === this.localPeerId);
+      this.lobbyStage = selfMember?.ready ? 'host_setup' : 'weapon_select';
       this.startHostHeartbeat();
       this.emitLobby();
       this.pushSystemChat('ホストが抜けたため、あなたが新しいホストになりました');

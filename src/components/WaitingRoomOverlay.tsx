@@ -1,20 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Copy, MapPin, MessageSquare, Send, Settings, Swords, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Clock, MessageSquare, Send, Swords, Volume2, VolumeX } from 'lucide-react';
 import { STAGE_LIST } from '../game/stages';
-import type { ChatMessage, HudSnapshot, MatchConfig, RoomMode, StageId } from '../game/types';
+import type { ChatMessage, HudSnapshot, MatchConfig, RoomMode } from '../game/types';
 import { getWeaponSpec } from '../game/weapons';
 
 interface WaitingRoomOverlayProps {
   hud: HudSnapshot;
   mode: RoomMode;
-  isHost: boolean;
   roomCode: string;
   config: MatchConfig;
   chatMessages: ChatMessage[];
   muted: boolean;
   onToggleMute: () => void;
-  onUpdateConfig: (partial: Partial<MatchConfig>) => void;
-  onStartMatch: () => void;
+  onBackToWeaponSelect: () => void;
   onBackToTitle: () => void;
   onSendChat: (text: string) => void;
   onJoystick: (x: number, y: number) => void;
@@ -27,14 +25,12 @@ interface WaitingRoomOverlayProps {
 export function WaitingRoomOverlay({
   hud,
   mode,
-  isHost,
   roomCode,
   config,
   chatMessages,
   muted,
   onToggleMute,
-  onUpdateConfig,
-  onStartMatch,
+  onBackToWeaponSelect,
   onBackToTitle,
   onSendChat,
   onJoystick,
@@ -46,13 +42,12 @@ export function WaitingRoomOverlay({
   const [chatText, setChatText] = useState('');
   const [copied, setCopied] = useState(false);
   const [isTouchViewport, setIsTouchViewport] = useState(false);
-  const [mobilePanel, setMobilePanel] = useState<'none' | 'settings' | 'chat'>('none');
+  const [mobilePanel, setMobilePanel] = useState<'none' | 'status' | 'chat'>('none');
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const joyBaseRef = useRef<HTMLDivElement>(null);
   const [joyKnob, setJoyKnob] = useState({ x: 0, y: 0 });
   const joyTouchId = useRef<number | null>(null);
 
-  const canEdit = isHost || mode === 'solo';
   const selectedStage = STAGE_LIST.find((s) => s.id === config.stageId) ?? STAGE_LIST[0];
   const weaponSpec = getWeaponSpec(hud.localWeapon);
 
@@ -114,11 +109,19 @@ export function WaitingRoomOverlay({
         <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
           <button
             type="button"
-            onClick={onBackToTitle}
-            className="flex cursor-pointer items-center gap-1 rounded-xl border-3 border-[#102033] bg-white px-2.5 py-1.5 text-xs font-black text-[#102033] shadow-[0_3px_0_#102033] hover:bg-slate-100"
+            onClick={onBackToWeaponSelect}
+            className="flex cursor-pointer items-center gap-1 rounded-xl border-3 border-[#102033] bg-[#ffb703] px-2.5 py-1.5 text-xs font-black text-[#102033] shadow-[0_3px_0_#102033] hover:bg-[#ffc733]"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>タイトル</span>
+            <span>ブキ変更</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onBackToTitle}
+            className="cursor-pointer rounded-xl border-3 border-[#102033] bg-white px-2.5 py-1.5 text-xs font-black text-[#102033] shadow-[0_3px_0_#102033] hover:bg-slate-100"
+          >
+            タイトル
           </button>
 
           {mode !== 'solo' && roomCode && (
@@ -157,13 +160,13 @@ export function WaitingRoomOverlay({
             <span>
               {hud.waitingInPracticeZone
                 ? '試し撃ちスペース（武器ON・撃破なし）'
-                : '教室エリア（チャット空間・武器OFF）'}
+                : '待機教室（チャット空間・武器OFF）'}
             </span>
           </div>
           <p className="text-[10px] sm:text-[11px] font-bold text-white/85 mt-0.5">
             {hud.waitingInPracticeZone
               ? `装備ブキ「${weaponSpec.name}」で試し撃ちOK！ダメージは入りません`
-              : 'ここは会話専用スペースです。右の扉の先でブキの試し撃ちができます'}
+              : 'ここは待機＆会話スペースです。右の扉の先で試し撃ちできます'}
           </p>
         </div>
 
@@ -180,7 +183,7 @@ export function WaitingRoomOverlay({
         )}
       </div>
 
-      {/* Center Reticle + Ink Tank Gauge when walking in Classroom / Practice Space */}
+      {/* Center Reticle + Ink Tank Gauge */}
       <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
         <svg viewBox="0 0 36 36" className="w-8 h-8">
           <circle cx="18" cy="18" r="9" fill="none" stroke="#102033" strokeWidth="3.5" opacity="0.6" />
@@ -219,11 +222,11 @@ export function WaitingRoomOverlay({
         <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5 pointer-events-auto">
           <button
             type="button"
-            onClick={() => setMobilePanel((p) => (p === 'settings' ? 'none' : 'settings'))}
+            onClick={() => setMobilePanel((p) => (p === 'status' ? 'none' : 'status'))}
             className="flex cursor-pointer items-center gap-1 rounded-xl border-3 border-[#102033] bg-[#ffb703] px-2.5 py-1.5 text-xs font-black text-[#102033] shadow-[0_3px_0_#102033]"
           >
-            <Settings className="w-4 h-4" />
-            <span>{canEdit ? '設定・開始' : 'ルール'}</span>
+            <Clock className="w-4 h-4" />
+            <span>待機情報</span>
           </button>
           <button
             type="button"
@@ -236,133 +239,49 @@ export function WaitingRoomOverlay({
         </div>
       )}
 
-      {/* Right-Side Stack: Host Settings Menu + Live Campus Chat */}
+      {/* Right-Side Stack: Current Match Info (Read-Only for Guests) + Live Classroom Chat */}
       <div className="absolute top-14 sm:top-2.5 right-2.5 bottom-2.5 flex flex-col justify-between items-end gap-2 pointer-events-none">
-        {/* Host Settings Panel (Top-Right) */}
-        {(!isTouchViewport || mobilePanel === 'settings') && (
+        {(!isTouchViewport || mobilePanel === 'status') && (
           <section
-            aria-label="ホスト設定メニュー"
-            className="w-72 sm:w-80 rounded-2xl border-3 border-[#102033] p-3 shadow-[0_6px_0_#102033] pointer-events-auto overflow-y-auto max-h-[54vh]"
+            aria-label="待機ステータス"
+            className="w-72 sm:w-80 rounded-2xl border-3 border-[#102033] p-3 shadow-[0_6px_0_#102033] pointer-events-auto"
             style={{ backgroundColor: 'rgba(255, 253, 247, 0.95)' }}
           >
             <div className="flex items-center justify-between border-b-2 border-[#102033]/15 pb-1.5 mb-2">
               <div className="flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-[#ff5a1f]" />
+                <Clock className="w-4 h-4 text-[#ff5a1f]" />
                 <h2 className="text-xs sm:text-sm font-black text-[#102033]">
-                  {canEdit ? 'マッチ設定（ホスト）' : '現在のマッチ設定'}
+                  バトル開始待ち
                 </h2>
               </div>
-              <span className="text-[10px] font-extrabold text-[#007799]">
+              <span className="text-[10px] font-extrabold text-[#007799] tabular-nums">
                 {selectedStage.width}×{selectedStage.depth}m
               </span>
             </div>
 
-            {canEdit ? (
-              <div className="space-y-2.5">
-                {/* Stage List */}
-                <div className="space-y-1">
-                  <div className="text-[11px] font-extrabold text-[#102033]/75">マップ選択</div>
-                  <div className="grid grid-cols-1 gap-1">
-                    {STAGE_LIST.map((s) => {
-                      const active = s.id === config.stageId;
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          data-stage={s.id}
-                          onClick={() => onUpdateConfig({ stageId: s.id as StageId })}
-                          className={`flex items-center justify-between cursor-pointer rounded-lg border-2 px-2.5 py-1.5 text-left transition-colors ${
-                            active
-                              ? 'border-[#102033] bg-[#dff6ff]'
-                              : 'border-[#102033]/20 bg-white hover:border-[#102033]'
-                          }`}
-                        >
-                          <span className="text-[11px] font-black text-[#102033] truncate pr-2">
-                            {s.name}
-                          </span>
-                          <span className="text-[10px] font-extrabold text-[#007799] shrink-0">
-                            {s.width}×{s.depth}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Duration & CPU Row */}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-extrabold text-[#102033]">時間</span>
-                  <div className="flex gap-1">
-                    {[60, 90, 120, 180].map((sec) => (
-                      <button
-                        key={sec}
-                        type="button"
-                        onClick={() => onUpdateConfig({ durationSec: sec })}
-                        className={`cursor-pointer rounded-lg border-2 border-[#102033] px-2 py-0.5 text-[11px] font-black tabular-nums ${
-                          config.durationSec === sec
-                            ? 'bg-[#102033] text-white'
-                            : 'bg-white text-[#102033]'
-                        }`}
-                      >
-                        {sec}秒
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-extrabold text-[#102033]">CPU</span>
-                  <div className="flex gap-1">
-                    {(mode === 'solo' ? [1, 3, 5] : [0, 1, 2, 3]).map((cnt) => (
-                      <button
-                        key={cnt}
-                        type="button"
-                        onClick={() => onUpdateConfig({ cpuCount: cnt })}
-                        className={`cursor-pointer rounded-lg border-2 border-[#102033] px-2 py-0.5 text-[11px] font-black tabular-nums ${
-                          config.cpuCount === cnt
-                            ? 'bg-[#102033] text-white'
-                            : 'bg-white text-[#102033]'
-                        }`}
-                      >
-                        {cnt === 0 ? 'なし' : `${cnt}体`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Large Host Start Button */}
-                <button
-                  type="button"
-                  data-start="true"
-                  onClick={onStartMatch}
-                  className="w-full cursor-pointer rounded-xl border-3 border-[#102033] bg-[#ff5a1f] px-4 py-3 text-base sm:text-lg font-black text-white shadow-[0_5px_0_#102033] transition-transform active:translate-y-0.5 hover:bg-[#ff6d38]"
-                >
-                  準備OK！（バトル開始！）
-                </button>
+            <div className="space-y-2 text-xs font-bold text-[#102033]">
+              <div className="rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-1.5">
+                <div className="text-[10px] text-[#102033]/65">選択中ステージ</div>
+                <div className="font-black text-sm">{selectedStage.name}</div>
               </div>
-            ) : (
-              <div className="space-y-2 text-xs font-bold text-[#102033]">
-                <div className="rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-2">
-                  <div className="text-[10px] text-[#102033]/65">ステージ</div>
-                  <div className="font-black text-sm">{selectedStage.name}</div>
+              <div className="flex gap-2">
+                <div className="flex-1 rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-1.5">
+                  <div className="text-[10px] text-[#102033]/65">プレイ時間</div>
+                  <div className="font-black tabular-nums">{config.durationSec}秒</div>
                 </div>
-                <div className="flex gap-2">
-                  <div className="flex-1 rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-1.5">
-                    <div className="text-[10px] text-[#102033]/65">プレイ時間</div>
-                    <div className="font-black tabular-nums">{config.durationSec}秒</div>
+                <div className="flex-1 rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-1.5">
+                  <div className="text-[10px] text-[#102033]/65">CPU</div>
+                  <div className="font-black tabular-nums">
+                    {config.cpuCount === 0 ? 'なし' : `${config.cpuCount}体`}
                   </div>
-                  <div className="flex-1 rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-1.5">
-                    <div className="text-[10px] text-[#102033]/65">CPU</div>
-                    <div className="font-black tabular-nums">{config.cpuCount}体</div>
-                  </div>
-                </div>
-                <div className="rounded-xl border-2 border-[#102033] bg-[#fff3d6] px-3 py-2 text-center font-black">
-                  ホストが設定中です...
-                  <br />
-                  チャットや試し撃ちして待とう！
                 </div>
               </div>
-            )}
+              <div className="rounded-xl border-2 border-[#102033] bg-[#fff3d6] px-3 py-2 text-center font-black leading-snug">
+                ホストがマップ＆CPUを設定中です…
+                <br />
+                完了すると全員一斉に出撃します！
+              </div>
+            </div>
           </section>
         )}
 
@@ -370,14 +289,12 @@ export function WaitingRoomOverlay({
         {(!isTouchViewport || mobilePanel === 'chat') && (
           <aside
             aria-label="教室チャット"
-            className="w-72 sm:w-80 h-44 sm:h-48 flex flex-col rounded-2xl border-3 border-[#102033] shadow-[0_6px_0_#102033] pointer-events-auto overflow-hidden mt-auto"
+            className="w-72 sm:w-80 h-44 sm:h-52 flex flex-col rounded-2xl border-3 border-[#102033] shadow-[0_6px_0_#102033] pointer-events-auto overflow-hidden mt-auto"
             style={{ backgroundColor: 'rgba(255, 253, 247, 0.94)' }}
           >
             <div className="flex items-center justify-between border-b-2 border-[#102033]/15 bg-[#102033] px-3 py-1.5 text-xs font-black text-white">
               <span>教室チャット</span>
-              <span className="text-[10px] text-[#56d8f5]">
-                {mode === 'solo' ? 'SOLO' : 'P2P LIVE'}
-              </span>
+              <span className="text-[10px] text-[#56d8f5]">P2P LIVE</span>
             </div>
 
             <div
@@ -439,20 +356,6 @@ export function WaitingRoomOverlay({
           </aside>
         )}
       </div>
-
-      {/* Mobile Host Floating Start Button (always accessible when touch viewport & panel closed) */}
-      {isTouchViewport && canEdit && mobilePanel === 'none' && (
-        <div className="fixed bottom-28 left-1/2 -translate-x-1/2 pointer-events-auto">
-          <button
-            type="button"
-            data-start="true"
-            onClick={onStartMatch}
-            className="cursor-pointer rounded-xl border-3 border-[#102033] bg-[#ff5a1f] px-5 py-2 text-sm font-black text-white shadow-[0_4px_0_#102033]"
-          >
-            準備OK！（開始）
-          </button>
-        </div>
-      )}
 
       {/* Mobile Touch Controls */}
       {isTouchViewport && (

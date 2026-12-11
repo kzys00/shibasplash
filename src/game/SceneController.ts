@@ -23,6 +23,7 @@ import {
   decideCpuAction,
   determineWinner,
   getCpuPersonaForIndex,
+  getSupportHeightAt,
   getTeamSpawnPoint,
   isPointBlockedByObstacle,
   shouldRequestPointerLockOnMouseDown,
@@ -88,6 +89,7 @@ export class SceneController {
   private showcase: FloatingWeaponShowcase | null = null;
   private turf = new TurfGrid(this.currentStage);
   private turfDirty = false;
+  private upperTurfDirty = false;
 
   private players = new Map<string, PlayerState>();
   private rigs = new Map<string, CharacterVisualRig>();
@@ -158,7 +160,10 @@ export class SceneController {
     this.onHudUpdate = onHudUpdate;
     this.onPhaseChange = onPhaseChange;
 
-    this.network.setTurfProvider(() => this.turf.cells);
+    this.network.setTurfProvider(() => ({
+      cells: this.turf.cells,
+      upperCells: this.turf.upperCells,
+    }));
     this.initThree();
     this.initPools();
     this.bindEvents();
@@ -405,6 +410,13 @@ export class SceneController {
 
   updateShowcaseWeapon(weapon: WeaponId, team: TeamId = 'orange'): void {
     this.showcase?.setWeapon(weapon, team);
+  }
+
+  enterHostSetup(stageId: StageId = 'chuo_courtyard'): void {
+    this.clearShowcase();
+    this.clearEntities();
+    this.loadStageSpec(getStageSpec(stageId), false);
+    this.setPhase('host_setup');
   }
 
   enterWaitingRoom(localId: string, roster: RosterMember[]): void {
@@ -766,7 +778,7 @@ export class SceneController {
     roster: RosterMember[],
     durationSec: number,
     initialTimeRemaining: number,
-    turfSnapshot?: Uint8Array,
+    turfSnapshot?: { cells: Uint8Array; upperCells?: Uint8Array },
     skipCountdown = false,
   ): void {
     this.clearShowcase();
@@ -796,8 +808,9 @@ export class SceneController {
     for (const b of this.bombs) b.active = false;
     for (const pt of this.particles) pt.active = false;
 
-    if (turfSnapshot && turfSnapshot.length === this.turf.cells.length) {
-      this.turf.applySnapshot(turfSnapshot);
+    if (turfSnapshot && turfSnapshot.cells.length === this.turf.cells.length) {
+      this.turf.reset(this.currentStage);
+      this.turf.applySnapshot(turfSnapshot.cells, turfSnapshot.upperCells);
     } else {
       this.turf.reset(this.currentStage);
     }
@@ -997,7 +1010,7 @@ export class SceneController {
     } else if (pkt.type === 'nice_event') {
       soundEngine.playNice();
     } else if (pkt.type === 'paint_event') {
-      this.applySplat(pkt.x, pkt.z, pkt.radius, pkt.team);
+      this.applySplat(pkt.x, pkt.z, pkt.radius, pkt.team, pkt.y ?? 0);
     } else if (pkt.type === 'damage_event') {
       const target = this.players.get(pkt.targetId);
       if (target && target.id === this.localPlayerId && target.alive && target.invulnTimer <= 0) {
@@ -1009,7 +1022,10 @@ export class SceneController {
       }
     } else if (pkt.type === 'turf_sync') {
       if (!this.network.isHost) {
-        this.turf.applySnapshot(new Uint8Array(pkt.cells));
+        this.turf.applySnapshot(
+          new Uint8Array(pkt.cells),
+          pkt.upperCells ? new Uint8Array(pkt.upperCells) : undefined,
+        );
         this.redrawTurfCanvasFromGrid();
       }
     } else if (pkt.type === 'match_end') {
@@ -1060,15 +1076,16 @@ export class SceneController {
   private update(dt: number, realDt = dt): void {
     const nowSec = performance.now() / 1000;
 
-    if (this.phase === 'title') {
+    if (this.phase === 'title' || this.phase === 'host_setup') {
       const t = nowSec * 0.22;
-      const orbitR = this.currentStage.id === 'mega_campus' ? 24 : 16.5;
-      const orbitZ = this.currentStage.id === 'mega_campus' ? 18 : 12.5;
+      const orbitR = this.currentStage.id === 'mega_campus' ? 28 : 19.5;
+      const orbitZ = this.currentStage.id === 'mega_campus' ? 22 : 14.5;
       const desiredX = Math.cos(t) * orbitR;
       const desiredZ = Math.sin(t) * orbitZ;
-      _vec3A.set(desiredX, 11.8 + Math.sin(t * 1.4) * 1.5, desiredZ);
+      const baseHeight = this.phase === 'host_setup' ? 16.5 : 11.8;
+      _vec3A.set(desiredX, baseHeight + Math.sin(t * 1.4) * 1.5, desiredZ);
       this.camPosCurrent.lerp(_vec3A, 1 - Math.exp(-3 * dt));
-      _vec3B.set(3, 2.2, 0);
+      _vec3B.set(0, 2.2, 0);
       this.camTargetCurrent.lerp(_vec3B, 1 - Math.exp(-4 * dt));
       this.camera.position.copy(this.camPosCurrent);
       this.camera.lookAt(this.camTargetCurrent);
@@ -1129,7 +1146,11 @@ export class SceneController {
           }
           if (nowSec - this.lastTurfBroadcast > 3.5) {
             this.lastTurfBroadcast = nowSec;
-            this.network.sendPacket({ type: 'turf_sync', cells: Array.from(this.turf.cells) });
+            this.network.sendPacket({
+              type: 'turf_sync',
+              cells: Array.from(this.turf.cells),
+              upperCells: this.turf.upperCells.length > 0 ? Array.from(this.turf.upperCells) : undefined,
+            });
           }
         }
         if (this.timeRemaining <= 0) {
@@ -1170,10 +1191,14 @@ export class SceneController {
     // 4. Sync Character Visual Rigs
     this.updateCharacterRigs(dt, nowSec);
 
-    // 5. Flush turf canvas updates
+    // 5. Flush turf canvas updates (1F & 2F)
     if (this.turfDirty) {
       this.campus.turfTexture.needsUpdate = true;
       this.turfDirty = false;
+    }
+    if (this.upperTurfDirty && this.campus.upperTurfTexture) {
+      this.campus.upperTurfTexture.needsUpdate = true;
+      this.upperTurfDirty = false;
     }
 
     // 6. Camera follow
@@ -1280,7 +1305,7 @@ export class SceneController {
     local.yaw = this.cameraYaw;
     local.pitch = this.cameraPitch;
 
-    const floorTeam = this.turf.getCellTeamAt(local.x, local.z);
+    const floorTeam = this.turf.getCellTeamAt(local.x, local.z, local.y);
     const res = stepPlayerState(
       local,
       { moveX: wishX, moveZ: wishZ, submergeHeld, shootHeld, jumpJustPressed: wantsJump },
@@ -1345,13 +1370,14 @@ export class SceneController {
       this.fireFromPlayer(local, true);
     }
 
-    // Roller continuous ground trail painting while moving + shooting
+    // Roller continuous ground trail painting while moving + shooting (1F & 2F)
     this.rollerTrailTimer = Math.max(0, this.rollerTrailTimer - dt);
+    const localSupportY = getSupportHeightAt(local.x, local.z, local.y, this.currentStage.obstacles);
     if (
       canUseWeapon &&
       local.shooting &&
       spec.rollerTrailRadius &&
-      local.y <= 0.35 &&
+      Math.abs(local.y - localSupportY) <= 0.45 &&
       Math.hypot(local.vx, local.vz) > 1.2 &&
       this.rollerTrailTimer <= 0 &&
       local.ink >= 1.2
@@ -1368,7 +1394,7 @@ export class SceneController {
         -this.currentStage.depth * 0.5 + 0.3,
         this.currentStage.depth * 0.5 - 0.3,
       );
-      const cells = this.applySplat(aheadX, aheadZ, spec.rollerTrailRadius, local.team);
+      const cells = this.applySplat(aheadX, aheadZ, spec.rollerTrailRadius, local.team, local.y);
       local.paintedCells += cells;
       if (local.specialActiveTimer <= 0) {
         local.specialCharge = Math.min(100, local.specialCharge + cells * 0.35);
@@ -1377,6 +1403,7 @@ export class SceneController {
         this.network.sendPacket({
           type: 'paint_event',
           x: aheadX,
+          y: local.y,
           z: aheadZ,
           radius: spec.rollerTrailRadius,
           team: local.team,
@@ -1390,7 +1417,7 @@ export class SceneController {
     cpu.yaw = decision.yaw;
     cpu.pitch = decision.pitch;
 
-    const floorTeam = this.turf.getCellTeamAt(cpu.x, cpu.z);
+    const floorTeam = this.turf.getCellTeamAt(cpu.x, cpu.z, cpu.y);
     stepPlayerState(
       cpu,
       {
@@ -1415,8 +1442,14 @@ export class SceneController {
       this.fireFromPlayer(cpu, this.network.mode !== 'solo');
     }
 
-    // Roller trail for CPU marker_roller
-    if (cpu.shooting && spec.rollerTrailRadius && cpu.y <= 0.35 && Math.hypot(cpu.vx, cpu.vz) > 1.2) {
+    // Roller trail for CPU marker_roller (1F & 2F)
+    const cpuSupportY = getSupportHeightAt(cpu.x, cpu.z, cpu.y, this.currentStage.obstacles);
+    if (
+      cpu.shooting &&
+      spec.rollerTrailRadius &&
+      Math.abs(cpu.y - cpuSupportY) <= 0.45 &&
+      Math.hypot(cpu.vx, cpu.vz) > 1.2
+    ) {
       const aheadX = THREE.MathUtils.clamp(
         cpu.x - Math.sin(cpu.yaw) * 1.0,
         -this.currentStage.width * 0.5 + 0.3,
@@ -1427,7 +1460,7 @@ export class SceneController {
         -this.currentStage.depth * 0.5 + 0.3,
         this.currentStage.depth * 0.5 - 0.3,
       );
-      const cells = this.applySplat(aheadX, aheadZ, spec.rollerTrailRadius * 0.85, cpu.team);
+      const cells = this.applySplat(aheadX, aheadZ, spec.rollerTrailRadius * 0.85, cpu.team, cpu.y);
       cpu.paintedCells += cells;
     }
   }
@@ -1606,12 +1639,12 @@ export class SceneController {
       for (const target of this.players.values()) {
         if (!target.alive || target.team === p.team || target.invulnTimer > 0) continue;
         if (target.id === p.ownerId) continue;
-        const targetHeight = target.submerging ? 0.6 : 1.6;
+        const targetHeight = target.submerging ? 0.65 : 1.65;
         const dx = p.x - target.x;
         const dz = p.z - target.z;
         if (
-          dx * dx + dz * dz < 0.75 * 0.75 &&
-          p.y >= target.y &&
+          dx * dx + dz * dz < 0.9 * 0.9 &&
+          p.y >= target.y - 0.15 &&
           p.y <= target.y + targetHeight
         ) {
           hitSomething = true;
@@ -1639,17 +1672,25 @@ export class SceneController {
         }
       }
 
+      const blockCheck = isPointBlockedByObstacle(p.x, p.y, p.z, this.currentStage.obstacles);
       if (
         !hitSomething &&
         (p.y <= 0.1 ||
           Math.abs(p.x) > halfW ||
           Math.abs(p.z) > halfD ||
-          isPointBlockedByObstacle(p.x, p.y, p.z, this.currentStage.obstacles))
+          blockCheck.blocked)
       ) {
         hitSomething = true;
         const clampedX = THREE.MathUtils.clamp(p.x, -halfW + 0.2, halfW - 0.2);
         const clampedZ = THREE.MathUtils.clamp(p.z, -halfD + 0.2, halfD - 0.2);
-        const cells = this.applySplat(clampedX, clampedZ, p.paintRadius, p.team);
+        let splatY = p.y <= 0.1 ? 0 : p.y;
+        if (
+          blockCheck.hitObstacle?.kind === 'upper_floor' &&
+          p.y >= blockCheck.hitObstacle.height - 0.65
+        ) {
+          splatY = blockCheck.hitObstacle.height;
+        }
+        const cells = this.applySplat(clampedX, clampedZ, p.paintRadius, p.team, splatY);
         const owner = this.players.get(p.ownerId);
         if (owner) {
           owner.paintedCells += cells;
@@ -1664,6 +1705,7 @@ export class SceneController {
             this.network.sendPacket({
               type: 'paint_event',
               x: clampedX,
+              y: splatY,
               z: clampedZ,
               radius: p.paintRadius,
               team: p.team,
@@ -1706,8 +1748,9 @@ export class SceneController {
       b.y += b.vy * dt;
       b.z += b.vz * dt;
 
-      if (b.y <= 0.25) {
-        b.y = 0.25;
+      const bombSurfY = getSupportHeightAt(b.x, b.z, b.y, this.currentStage.obstacles);
+      if (b.y <= bombSurfY + 0.25) {
+        b.y = bombSurfY + 0.25;
         b.vx *= 0.45;
         b.vz *= 0.45;
         b.vy = Math.abs(b.vy) * 0.25;
@@ -1721,7 +1764,7 @@ export class SceneController {
         _mat4.makeScale(0, 0, 0);
         this.bombInstanced.setMatrixAt(i, _mat4);
 
-        const cells = this.applySplat(b.x, b.z, 3.6, b.team);
+        const cells = this.applySplat(b.x, b.z, 3.6, b.team, b.y);
         const owner = this.players.get(b.ownerId);
         if (owner) {
           owner.paintedCells += cells;
@@ -1729,7 +1772,7 @@ export class SceneController {
             owner.specialCharge = Math.min(100, owner.specialCharge + cells * 0.4 + 6);
           }
         }
-        this.spawnBurst(b.x, 0.8, b.z, b.team, 24);
+        this.spawnBurst(b.x, b.y + 0.55, b.z, b.team, 24);
         soundEngine.playBombExplode();
         this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.26);
 
@@ -1738,7 +1781,7 @@ export class SceneController {
           for (const target of this.players.values()) {
             if (!target.alive || target.team === b.team || target.invulnTimer > 0) continue;
             const dist = Math.hypot(target.x - b.x, target.z - b.z);
-            if (dist < 3.8) {
+            if (dist < 3.8 && Math.abs(target.y - b.y) < 2.6) {
               const dmg = dist < 1.8 ? 85 : 55;
               if (
                 target.id === this.localPlayerId ||
@@ -1761,6 +1804,7 @@ export class SceneController {
           this.network.sendPacket({
             type: 'paint_event',
             x: b.x,
+            y: b.y,
             z: b.z,
             radius: 3.6,
             team: b.team,
@@ -1799,7 +1843,7 @@ export class SceneController {
         if (attacker.specialActiveTimer <= 0) {
           attacker.specialCharge = Math.min(100, attacker.specialCharge + 18);
         }
-        this.applySplat(target.x, target.z, 2.7, attacker.team);
+        this.applySplat(target.x, target.z, 2.7, attacker.team, target.y);
         this.killFeed.push({
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           attackerName: attacker.name,
@@ -1815,6 +1859,7 @@ export class SceneController {
           this.network.sendPacket({
             type: 'paint_event',
             x: target.x,
+            y: target.y,
             z: target.z,
             radius: 2.7,
             team: attacker.team,
@@ -1878,15 +1923,27 @@ export class SceneController {
     if (this.partInstanced.instanceColor) this.partInstanced.instanceColor.needsUpdate = true;
   }
 
-  private applySplat(worldX: number, worldZ: number, radius: number, team: TeamId): number {
+  private applySplat(
+    worldX: number,
+    worldZ: number,
+    radius: number,
+    team: TeamId,
+    worldY = 0,
+  ): number {
     if (this.phase === 'waiting_room' && worldX < WAITING_CLASSROOM_PRACTICE_X) {
       return 0;
     }
-    const claimed = this.turf.paintCircle(worldX, worldZ, radius, team);
-    const ctx = this.campus.turfCanvas.getContext('2d')!;
-    const cx = ((worldX + this.turf.halfW) / this.turf.width) * this.campus.turfCanvas.width;
-    const cy = ((worldZ + this.turf.halfD) / this.turf.depth) * this.campus.turfCanvas.height;
-    const pxRadius = (radius / this.turf.width) * this.campus.turfCanvas.width;
+    const useUpper =
+      this.turf.isUpperLayerHeight(worldY) &&
+      this.turf.hasUpperPaintableAt(worldX, worldZ) &&
+      Boolean(this.campus.upperTurfCanvas);
+    const layer: 0 | 1 = useUpper ? 1 : 0;
+    const claimed = this.turf.paintCircle(worldX, worldZ, radius, team, layer);
+    const targetCanvas = useUpper ? this.campus.upperTurfCanvas! : this.campus.turfCanvas;
+    const ctx = targetCanvas.getContext('2d')!;
+    const cx = ((worldX + this.turf.halfW) / this.turf.width) * targetCanvas.width;
+    const cy = ((worldZ + this.turf.halfD) / this.turf.depth) * targetCanvas.height;
+    const pxRadius = (radius / this.turf.width) * targetCanvas.width;
 
     ctx.fillStyle = TEAM_COLORS[team].hex;
     ctx.beginPath();
@@ -1902,34 +1959,50 @@ export class SceneController {
       ctx.fill();
     }
 
-    this.turfDirty = true;
+    if (useUpper) {
+      this.upperTurfDirty = true;
+    } else {
+      this.turfDirty = true;
+    }
     return claimed;
   }
 
   private redrawTurfCanvasFromGrid(): void {
-    const ctx = this.campus.turfCanvas.getContext('2d')!;
-    const w = this.campus.turfCanvas.width;
-    const h = this.campus.turfCanvas.height;
-    ctx.clearRect(0, 0, w, h);
+    const drawBuffer = (
+      canvas: HTMLCanvasElement,
+      texture: THREE.CanvasTexture,
+      buf: Uint8Array,
+    ) => {
+      const ctx = canvas.getContext('2d')!;
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
 
-    const cellW = w / this.turf.cols;
-    const cellH = h / this.turf.rows;
-    const dotR = Math.max(cellW, cellH) * 0.78;
+      const cellW = w / this.turf.cols;
+      const cellH = h / this.turf.rows;
+      const dotR = Math.max(cellW, cellH) * 0.78;
 
-    for (let r = 0; r < this.turf.rows; r++) {
-      const cy = (r + 0.5) * cellH;
-      for (let c = 0; c < this.turf.cols; c++) {
-        const val = this.turf.cells[r * this.turf.cols + c];
-        if (val === 1 || val === 2) {
-          ctx.fillStyle = val === 1 ? TEAM_COLORS.orange.hex : TEAM_COLORS.cyan.hex;
-          ctx.beginPath();
-          ctx.arc((c + 0.5) * cellW, cy, dotR, 0, Math.PI * 2);
-          ctx.fill();
+      for (let r = 0; r < this.turf.rows; r++) {
+        const cy = (r + 0.5) * cellH;
+        for (let c = 0; c < this.turf.cols; c++) {
+          const val = buf[r * this.turf.cols + c];
+          if (val === 1 || val === 2) {
+            ctx.fillStyle = val === 1 ? TEAM_COLORS.orange.hex : TEAM_COLORS.cyan.hex;
+            ctx.beginPath();
+            ctx.arc((c + 0.5) * cellW, cy, dotR, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
-    }
-    this.campus.turfTexture.needsUpdate = true;
+      texture.needsUpdate = true;
+    };
+
+    drawBuffer(this.campus.turfCanvas, this.campus.turfTexture, this.turf.cells);
     this.turfDirty = false;
+    if (this.campus.upperTurfCanvas && this.campus.upperTurfTexture && this.turf.upperCells.length > 0) {
+      drawBuffer(this.campus.upperTurfCanvas, this.campus.upperTurfTexture, this.turf.upperCells);
+      this.upperTurfDirty = false;
+    }
   }
 
   private updateCharacterRigs(dt: number, nowSec: number): void {
@@ -1946,8 +2019,9 @@ export class SceneController {
       rig.root.position.z += (p.z - rig.root.position.z) * lerpK;
       rig.root.rotation.y = p.yaw;
 
-      const onOwnInk = this.turf.getCellTeamAt(p.x, p.z) === p.team;
-      const submergedVisible = p.submerging && onOwnInk && p.y <= 0.25;
+      const onOwnInk = this.turf.getCellTeamAt(p.x, p.z, p.y) === p.team;
+      const supportY = getSupportHeightAt(p.x, p.z, p.y, this.currentStage.obstacles);
+      const submergedVisible = p.submerging && onOwnInk && Math.abs(p.y - supportY) <= 0.35;
       rig.humanoidGroup.visible = !submergedVisible;
       rig.squidGroup.visible = submergedVisible;
 
@@ -1993,25 +2067,41 @@ export class SceneController {
     const anchorY = local.y + (local.submerging ? 1.0 : 1.75);
     const anchorZ = local.z;
 
-    const dist = 6.8;
-    const shoulderOffset = 0.65;
-    const camHeight = 2.45 - this.cameraPitch * 3.5;
+    const dist = 6.6;
+    const shoulderOffset = 0.62;
+    const camHeight = 2.45 - this.cameraPitch * 3.8;
 
     let desiredX = anchorX + sinY * dist + cosY * shoulderOffset;
-    let desiredY = THREE.MathUtils.clamp(anchorY + camHeight, 1.35, 11.5);
+    let desiredY = THREE.MathUtils.clamp(anchorY + camHeight, 1.35, 13.5);
     let desiredZ = anchorZ + cosY * dist - sinY * shoulderOffset;
 
     desiredX = THREE.MathUtils.clamp(desiredX, -halfW + 0.6, halfW - 0.6);
     desiredZ = THREE.MathUtils.clamp(desiredZ, -halfD + 0.6, halfD - 0.6);
 
+    // Camera-vs-wall occlusion pull-in so indoor classroom/building walls never block view
+    for (let s = 1; s <= 8; s++) {
+      const frac = s / 8;
+      const sx = anchorX + (desiredX - anchorX) * frac;
+      const sy = anchorY + (desiredY - anchorY) * frac;
+      const sz = anchorZ + (desiredZ - anchorZ) * frac;
+      const check = isPointBlockedByObstacle(sx, sy, sz, this.currentStage.obstacles);
+      if (check.blocked && check.hitObstacle && !check.hitObstacle.climbable && check.hitObstacle.height >= 1.8) {
+        const safeFrac = Math.max(0.24, (s - 1) / 8);
+        desiredX = anchorX + (desiredX - anchorX) * safeFrac;
+        desiredY = anchorY + (desiredY - anchorY) * safeFrac;
+        desiredZ = anchorZ + (desiredZ - anchorZ) * safeFrac;
+        break;
+      }
+    }
+
     const k = 1 - Math.exp(-16 * dt);
     _vec3A.set(desiredX, desiredY, desiredZ);
     this.camPosCurrent.lerp(_vec3A, k);
 
-    const lookAhead = 7.8;
+    const lookAhead = 7.4 * Math.cos(Math.min(0, this.cameraPitch) * 0.68);
     _vec3B.set(
       anchorX - sinY * lookAhead,
-      anchorY + this.cameraPitch * 4.5,
+      anchorY + this.cameraPitch * 6.2,
       anchorZ - cosY * lookAhead,
     );
     this.camTargetCurrent.lerp(_vec3B, k);
@@ -2026,7 +2116,7 @@ export class SceneController {
     this.camera.position.copy(this.camPosCurrent).add(_vec3C);
     this.camera.lookAt(this.camTargetCurrent);
 
-    const onOwnInk = this.turf.getCellTeamAt(local.x, local.z) === local.team;
+    const onOwnInk = this.turf.getCellTeamAt(local.x, local.z, local.y) === local.team;
     const targetFov = local.specialActiveTimer > 0 ? 70 : local.submerging && onOwnInk ? 68 : 62;
     if (Math.abs(this.camera.fov - targetFov) > 0.1) {
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-8 * dt));
@@ -2046,7 +2136,7 @@ export class SceneController {
   private emitHudNow(): void {
     const stats = this.turf.getStats();
     const local = this.players.get(this.localPlayerId);
-    const floorTeam = local ? this.turf.getCellTeamAt(local.x, local.z) : null;
+    const floorTeam = local ? this.turf.getCellTeamAt(local.x, local.z, local.y) : null;
     const scoreboard = Array.from(this.players.values())
       .sort((a, b) => b.paintedCells - a.paintedCells || b.splats - a.splats)
       .map((p) => ({
