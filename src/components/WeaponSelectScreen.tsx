@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowLeft, Check, Copy, Crown, Sparkles } from 'lucide-react';
-import type { RosterMember, RoomMode, TeamId, WeaponId } from '../game/types';
+import type { RosterMember, RoomMode, TeamId, TeamPalette, WeaponId } from '../game/types';
 import { WEAPON_LIST, getWeaponSpec } from '../game/weapons';
 
 interface WeaponSelectScreenProps {
@@ -9,6 +9,7 @@ interface WeaponSelectScreenProps {
   localPeerId: string;
   localWeapon: WeaponId;
   localTeam: TeamId;
+  teamPalette: TeamPalette;
   roster: RosterMember[];
   statusText: string;
   onSelectWeapon: (weapon: WeaponId) => void;
@@ -36,6 +37,7 @@ export function WeaponSelectScreen({
   localPeerId,
   localWeapon,
   localTeam,
+  teamPalette,
   roster,
   statusText,
   onSelectWeapon,
@@ -121,7 +123,7 @@ export function WeaponSelectScreen({
               <div
                 key={m.id}
                 className="flex items-center gap-1 rounded-lg border-2 border-[#102033] px-2 py-0.5 text-xs font-black text-white"
-                style={{ backgroundColor: m.team === 'orange' ? '#ff5a1f' : '#00b4d8' }}
+                style={{ backgroundColor: teamPalette[m.team].hex }}
               >
                 {m.isHost && <Crown className="w-3 h-3 text-[#ffe066] shrink-0" />}
                 <span className="max-w-[78px] truncate">{m.name}</span>
@@ -163,7 +165,7 @@ export function WeaponSelectScreen({
           <div className="flex items-center justify-center gap-1.5">
             <span
               className="inline-block h-2 w-2 rounded-full border border-[#102033]"
-              style={{ backgroundColor: localTeam === 'orange' ? '#ff5a1f' : '#00b4d8' }}
+              style={{ backgroundColor: teamPalette[localTeam].hex }}
             />
             <span className="font-pop-display text-xs sm:text-sm font-black text-[#102033]">
               {selectedWeapon.name}

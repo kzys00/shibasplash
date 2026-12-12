@@ -17,15 +17,18 @@ import {
   PLAYER_MAX_INK,
   TEAM_COLORS,
   TurfGrid,
+  applyActiveTeamPalette,
   applyMouseLookDelta,
   canDamagePlayersInPhase,
   canFireInWaitingRoom,
   decideCpuAction,
   determineWinner,
+  getActiveTeamPalette,
   getCpuPersonaForIndex,
   getSupportHeightAt,
   getTeamSpawnPoint,
   isPointBlockedByObstacle,
+  shouldFadeCeilingForView,
   shouldRequestPointerLockOnMouseDown,
   stepPlayerState,
 } from './rules';
@@ -41,6 +44,7 @@ import type {
   StageId,
   StageSpec,
   TeamId,
+  TeamPalette,
   WeaponId,
 } from './types';
 import { getWeaponSpec } from './weapons';
@@ -240,7 +244,7 @@ export class SceneController {
     const aspect =
       (this.container.clientWidth || window.innerWidth) /
       (this.container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.2, 280);
+    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.35, 260);
 
     this.shadowTexture = makeContactShadowTexture();
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -280,6 +284,7 @@ export class SceneController {
         paintRadius: 1.55,
         damage: 24,
         life: 0,
+        dripDist: 0,
         active: false,
       });
       _mat4.makeScale(0, 0, 0);
@@ -374,6 +379,9 @@ export class SceneController {
     for (const p of this.projectiles) p.active = false;
     for (const b of this.bombs) b.active = false;
     for (const pt of this.particles) pt.active = false;
+    this.stepProjectiles(0);
+    this.stepBombs(0);
+    this.stepParticles(0);
   }
 
   private clearShowcase(): void {
@@ -780,7 +788,11 @@ export class SceneController {
     initialTimeRemaining: number,
     turfSnapshot?: { cells: Uint8Array; upperCells?: Uint8Array },
     skipCountdown = false,
+    teamPalette?: TeamPalette,
   ): void {
+    if (teamPalette) {
+      applyActiveTeamPalette(teamPalette);
+    }
     this.clearShowcase();
     this.loadStageSpec(getStageSpec(stageId), false);
 
@@ -807,6 +819,9 @@ export class SceneController {
     for (const p of this.projectiles) p.active = false;
     for (const b of this.bombs) b.active = false;
     for (const pt of this.particles) pt.active = false;
+    this.stepProjectiles(0);
+    this.stepBombs(0);
+    this.stepParticles(0);
 
     if (turfSnapshot && turfSnapshot.cells.length === this.turf.cells.length) {
       this.turf.reset(this.currentStage);
@@ -903,6 +918,12 @@ export class SceneController {
     for (const member of roster) {
       const existing = this.players.get(member.id);
       if (existing) {
+        if (member.team && existing.team !== member.team) {
+          existing.team = member.team;
+          const rig = this.rigs.get(member.id);
+          rig?.updateTeamColor(member.team);
+          rig?.updateNameLabel(member.name, member.team, member.id === this.localPlayerId);
+        }
         if (member.weapon && existing.weapon !== member.weapon) {
           existing.weapon = member.weapon;
           this.rigs.get(member.id)?.setWeapon(member.weapon);
@@ -1120,6 +1141,7 @@ export class SceneController {
       this.countdownTimer = Math.max(0, this.countdownTimer - realDt);
       this.updateCharacterRigs(dt, nowSec);
       this.updateCamera(dt);
+      this.updateLocalCeilingVisibility(dt);
       if (nowSec - this.lastHudEmit > 0.05) {
         this.lastHudEmit = nowSec;
         this.emitHudNow();
@@ -1201,8 +1223,9 @@ export class SceneController {
       this.upperTurfDirty = false;
     }
 
-    // 6. Camera follow
+    // 6. Camera follow & local-only ceiling see-through
     this.updateCamera(dt);
+    this.updateLocalCeilingVisibility(dt);
 
     // 7. Network state sync (~20Hz)
     if (this.network.mode !== 'solo' && nowSec - this.lastNetSync > 0.05) {
@@ -1378,19 +1401,19 @@ export class SceneController {
       local.shooting &&
       spec.rollerTrailRadius &&
       Math.abs(local.y - localSupportY) <= 0.45 &&
-      Math.hypot(local.vx, local.vz) > 1.2 &&
+      Math.hypot(local.vx, local.vz) > 1.0 &&
       this.rollerTrailTimer <= 0 &&
-      local.ink >= 1.2
+      local.ink >= 0.8
     ) {
-      this.rollerTrailTimer = 0.085;
-      local.ink = Math.max(0, local.ink - 1.1);
+      this.rollerTrailTimer = 0.062;
+      local.ink = Math.max(0, local.ink - 0.72);
       const aheadX = THREE.MathUtils.clamp(
-        local.x - sinY * 1.1,
+        local.x - sinY * 1.15,
         -this.currentStage.width * 0.5 + 0.3,
         this.currentStage.width * 0.5 - 0.3,
       );
       const aheadZ = THREE.MathUtils.clamp(
-        local.z - cosY * 1.1,
+        local.z - cosY * 1.15,
         -this.currentStage.depth * 0.5 + 0.3,
         this.currentStage.depth * 0.5 - 0.3,
       );
@@ -1589,6 +1612,7 @@ export class SceneController {
     slot.paintRadius = paintRadius;
     slot.damage = damage;
     slot.life = life;
+    slot.dripDist = 0;
     slot.active = true;
   }
 
@@ -1630,9 +1654,34 @@ export class SceneController {
 
       p.life -= dt;
       p.vy -= p.gravity * dt;
-      p.x += p.vx * dt;
+      const stepDx = p.vx * dt;
+      const stepDz = p.vz * dt;
+      p.x += stepDx;
       p.y += p.vy * dt;
-      p.z += p.vz * dt;
+      p.z += stepDz;
+      p.dripDist += Math.hypot(stepDx, stepDz);
+
+      if (
+        p.dripDist >= 2.0 &&
+        Math.abs(p.x) <= halfW &&
+        Math.abs(p.z) <= halfD &&
+        p.y >= 0.2
+      ) {
+        p.dripDist -= 2.0;
+        const dripSupportY = getSupportHeightAt(p.x, p.z, p.y, this.currentStage.obstacles);
+        if (p.y - dripSupportY <= 3.8) {
+          const dripX = THREE.MathUtils.clamp(p.x, -halfW + 0.25, halfW - 0.25);
+          const dripZ = THREE.MathUtils.clamp(p.z, -halfD + 0.25, halfD - 0.25);
+          const dripCells = this.applySplat(dripX, dripZ, p.paintRadius * 0.58, p.team, dripSupportY);
+          const owner = this.players.get(p.ownerId);
+          if (owner && dripCells > 0) {
+            owner.paintedCells += dripCells;
+            if (owner.specialActiveTimer <= 0) {
+              owner.specialCharge = Math.min(100, owner.specialCharge + dripCells * 0.32);
+            }
+          }
+        }
+      }
 
       const allowDamage = canDamagePlayersInPhase(this.phase);
       let hitSomething = false;
@@ -1764,7 +1813,7 @@ export class SceneController {
         _mat4.makeScale(0, 0, 0);
         this.bombInstanced.setMatrixAt(i, _mat4);
 
-        const cells = this.applySplat(b.x, b.z, 3.6, b.team, b.y);
+        const cells = this.applySplat(b.x, b.z, 4.6, b.team, b.y);
         const owner = this.players.get(b.ownerId);
         if (owner) {
           owner.paintedCells += cells;
@@ -1781,8 +1830,8 @@ export class SceneController {
           for (const target of this.players.values()) {
             if (!target.alive || target.team === b.team || target.invulnTimer > 0) continue;
             const dist = Math.hypot(target.x - b.x, target.z - b.z);
-            if (dist < 3.8 && Math.abs(target.y - b.y) < 2.6) {
-              const dmg = dist < 1.8 ? 85 : 55;
+            if (dist < 4.2 && Math.abs(target.y - b.y) < 2.6) {
+              const dmg = dist < 2.0 ? 85 : 55;
               if (
                 target.id === this.localPlayerId ||
                 (target.isCpu && (this.network.isHost || this.network.mode === 'solo'))
@@ -1806,7 +1855,7 @@ export class SceneController {
             x: b.x,
             y: b.y,
             z: b.z,
-            radius: 3.6,
+            radius: 4.6,
             team: b.team,
           });
         }
@@ -1950,10 +1999,10 @@ export class SceneController {
     ctx.arc(cx, cy, pxRadius, 0, Math.PI * 2);
     ctx.fill();
 
-    for (let d = 0; d < 5; d++) {
-      const a = (d / 5) * Math.PI * 2 + worldX * 1.7 + worldZ * 0.9;
-      const dist = pxRadius * (0.75 + ((d * 31) % 10) * 0.04);
-      const r = pxRadius * (0.28 + (d % 3) * 0.08);
+    for (let d = 0; d < 8; d++) {
+      const a = (d / 8) * Math.PI * 2 + worldX * 1.7 + worldZ * 0.9;
+      const dist = pxRadius * (0.78 + ((d * 31) % 10) * 0.045);
+      const r = pxRadius * (0.28 + (d % 3) * 0.09);
       ctx.beginPath();
       ctx.arc(cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, r, 0, Math.PI * 2);
       ctx.fill();
@@ -2021,35 +2070,62 @@ export class SceneController {
 
       const onOwnInk = this.turf.getCellTeamAt(p.x, p.z, p.y) === p.team;
       const supportY = getSupportHeightAt(p.x, p.z, p.y, this.currentStage.obstacles);
-      const submergedVisible = p.submerging && onOwnInk && Math.abs(p.y - supportY) <= 0.35;
-      rig.humanoidGroup.visible = !submergedVisible;
-      rig.squidGroup.visible = submergedVisible;
+      const isGrounded = Math.abs(p.y - supportY) <= 0.2 && Math.abs(p.vy) <= 1.5;
 
-      const inkFrac = Math.max(0.05, p.ink / p.maxInk);
-      rig.inkLiquidMesh.scale.y = inkFrac;
-      rig.inkLiquidMesh.position.y = 0.62 + inkFrac * 0.24;
+      rig.updateAnimation(dt, nowSec, {
+        vx: p.vx,
+        vy: p.vy,
+        vz: p.vz,
+        grounded: isGrounded,
+        submerging: p.submerging,
+        onOwnInk,
+        shooting: p.shooting,
+        hitFlash: p.hitFlashTimer > 0,
+        specialActive: p.specialActiveTimer > 0,
+        inkFrac: Math.max(0.05, p.ink / p.maxInk),
+        team: p.team,
+      });
+    }
+  }
 
-      const speed = Math.hypot(p.vx, p.vz);
-      const stride = Math.sin(nowSec * 12) * Math.min(1, speed / 7) * 0.45;
-      rig.leftLeg.rotation.x = stride;
-      rig.rightLeg.rotation.x = -stride;
+  private updateLocalCeilingVisibility(dt: number): void {
+    const ceilings = this.campus.upperCeilings;
+    if (!ceilings || ceilings.length === 0) return;
+    const local = this.players.get(this.localPlayerId);
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
 
-      const targetScaleY = p.submerging && !onOwnInk ? 0.72 : p.shooting ? 0.94 : 1.0;
-      rig.humanoidGroup.scale.y += (targetScaleY - rig.humanoidGroup.scale.y) * (1 - Math.exp(-16 * dt));
+    for (const entry of ceilings) {
+      const shouldFade =
+        Boolean(local) &&
+        shouldFadeCeilingForView(
+          camX,
+          camY,
+          camZ,
+          local!.x,
+          local!.y,
+          local!.z,
+          entry.obs,
+        );
+      const targetOpacity = shouldFade ? 0.16 : 1.0;
+      entry.currentOpacity = THREE.MathUtils.damp(entry.currentOpacity, targetOpacity, 14, dt);
+      if (Math.abs(entry.currentOpacity - targetOpacity) < 0.005) {
+        entry.currentOpacity = targetOpacity;
+      }
+      const op = entry.currentOpacity;
+      const isTransparent = op < 0.99;
 
-      const flash = p.hitFlashTimer > 0;
-      const specialGlow = p.specialActiveTimer > 0;
-      for (const mat of rig.bodyMaterials) {
-        if (flash) {
-          mat.emissive.setHex(0xffffff);
-          mat.emissiveIntensity = 0.65;
-        } else if (specialGlow) {
-          mat.emissive.setHex(TEAM_COLORS[p.team].num);
-          mat.emissiveIntensity = 0.35 + Math.sin(nowSec * 14) * 0.15;
-        } else {
-          mat.emissive.setHex(0x000000);
-          mat.emissiveIntensity = 0;
+      for (const mat of entry.deckMaterials) {
+        if (mat.transparent !== isTransparent) {
+          mat.transparent = isTransparent;
+          mat.depthWrite = !isTransparent;
+          mat.needsUpdate = true;
         }
+        mat.opacity = op;
+      }
+      if (entry.inkMat) {
+        entry.inkMat.opacity = op;
       }
     }
   }
@@ -2078,15 +2154,15 @@ export class SceneController {
     desiredX = THREE.MathUtils.clamp(desiredX, -halfW + 0.6, halfW - 0.6);
     desiredZ = THREE.MathUtils.clamp(desiredZ, -halfD + 0.6, halfD - 0.6);
 
-    // Camera-vs-wall occlusion pull-in so indoor classroom/building walls never block view
-    for (let s = 1; s <= 8; s++) {
-      const frac = s / 8;
+    // Smooth 16-step camera-vs-wall occlusion pull-in so indoor classroom/building walls never block or snap view
+    for (let s = 1; s <= 16; s++) {
+      const frac = s / 16;
       const sx = anchorX + (desiredX - anchorX) * frac;
       const sy = anchorY + (desiredY - anchorY) * frac;
       const sz = anchorZ + (desiredZ - anchorZ) * frac;
       const check = isPointBlockedByObstacle(sx, sy, sz, this.currentStage.obstacles);
-      if (check.blocked && check.hitObstacle && !check.hitObstacle.climbable && check.hitObstacle.height >= 1.8) {
-        const safeFrac = Math.max(0.24, (s - 1) / 8);
+      if (check.blocked && check.hitObstacle && !check.hitObstacle.climbable && check.hitObstacle.height >= 2.2) {
+        const safeFrac = Math.max(0.24, (s - 1) / 16);
         desiredX = anchorX + (desiredX - anchorX) * safeFrac;
         desiredY = anchorY + (desiredY - anchorY) * safeFrac;
         desiredZ = anchorZ + (desiredZ - anchorZ) * safeFrac;
@@ -2171,6 +2247,7 @@ export class SceneController {
       localAlive: local?.alive ?? true,
       localRespawnTimer: local?.respawnTimer ?? 0,
       localTeam: local?.team ?? 'orange',
+      teamPalette: getActiveTeamPalette(),
       localSplats: local?.splats ?? 0,
       localPaintedCells: local?.paintedCells ?? 0,
       waitingInPracticeZone:

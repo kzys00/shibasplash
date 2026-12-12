@@ -1,12 +1,16 @@
 import Peer, { type DataConnection } from 'peerjs';
 import {
+  DEFAULT_TEAM_PALETTE,
   MAX_ROOM_PLAYERS,
   PRIVATE_ROOM_PREFIX,
   QUICKPLAY_ROOM_PREFIX,
+  applyActiveTeamPalette,
   assignBalancedTeam,
   buildCpuMembers,
   generateRoomCode,
   normalizeRoomCode,
+  pickRandomTeamPalette,
+  randomizeTeamsForMatch,
   selectNextHost,
 } from './rules';
 import type {
@@ -17,6 +21,7 @@ import type {
   RoomMode,
   StageId,
   TeamId,
+  TeamPalette,
   WeaponId,
 } from './types';
 
@@ -45,6 +50,7 @@ export type NetPacket =
       lobbyStage: LobbyStage;
       inMatch: boolean;
       timeRemaining: number;
+      teamPalette?: TeamPalette;
       turfCells?: number[];
       upperTurfCells?: number[];
       chatHistory: ChatMessage[];
@@ -58,6 +64,7 @@ export type NetPacket =
       config: MatchConfig;
       hostId: string;
       lobbyStage: LobbyStage;
+      teamPalette?: TeamPalette;
     }
   | {
       type: 'weapon_change';
@@ -74,6 +81,7 @@ export type NetPacket =
       config: MatchConfig;
       roster: RosterMember[];
       timeRemaining: number;
+      teamPalette?: TeamPalette;
     }
   | {
       type: 'player_state';
@@ -187,6 +195,7 @@ export interface NetworkCallbacks {
     config: MatchConfig;
     lobbyStage: LobbyStage;
     inMatch: boolean;
+    teamPalette: TeamPalette;
   }) => void;
   onPacket: (packet: NetPacket, fromPeerId: string) => void;
   onChat: (message: ChatMessage) => void;
@@ -195,6 +204,7 @@ export interface NetworkCallbacks {
     roster: RosterMember[],
     timeRemaining: number,
     turfSnapshot?: { cells: Uint8Array; upperCells?: Uint8Array },
+    teamPalette?: TeamPalette,
   ) => void;
   onError: (message: string) => void;
 }
@@ -226,6 +236,7 @@ export class PeerNetworkManager {
 
   roster: RosterMember[] = [];
   config: MatchConfig = { stageId: 'chuo_courtyard', durationSec: 90, cpuCount: 3, mode: 'solo' };
+  teamPalette: TeamPalette = DEFAULT_TEAM_PALETTE;
   chatHistory: ChatMessage[] = [];
   private currentTurfProvider: (() => { cells: Uint8Array; upperCells?: Uint8Array }) | null = null;
   private heartbeatTimer: number | null = null;
@@ -340,12 +351,12 @@ export class PeerNetworkManager {
       isCpu: false,
       joinedAt: this.localJoinedAt,
     };
-    const cpus = buildCpuMembers([human], cpuCount);
-    this.roster = [human, ...cpus];
+    this.teamPalette = applyActiveTeamPalette(pickRandomTeamPalette(this.teamPalette.id));
+    this.roster = randomizeTeamsForMatch([human], cpuCount);
     this.inMatch = true;
     this.timeRemaining = durationSec;
     this.emitLobby();
-    this.callbacks.onMatchStart(this.config, this.roster, durationSec);
+    this.callbacks.onMatchStart(this.config, this.roster, durationSec, undefined, this.teamPalette);
   }
 
   async createPrivateRoom(playerName: string, weapon: WeaponId = this.localWeapon): Promise<void> {
@@ -624,6 +635,9 @@ export class PeerNetworkManager {
           window.clearTimeout(timeout);
           this.roster = pkt.roster;
           this.config = pkt.config;
+          if (pkt.teamPalette) {
+            this.teamPalette = applyActiveTeamPalette(pkt.teamPalette);
+          }
           const selfMember = pkt.roster.find((m) => m.id === this.localPeerId);
           this.lobbyStage = selfMember?.ready ? 'waiting_room' : 'weapon_select';
           this.inMatch = pkt.inMatch;
@@ -639,7 +653,7 @@ export class PeerNetworkManager {
                   upperCells: pkt.upperTurfCells ? new Uint8Array(pkt.upperTurfCells) : undefined,
                 }
               : undefined;
-            this.callbacks.onMatchStart(pkt.config, pkt.roster, pkt.timeRemaining, snap);
+            this.callbacks.onMatchStart(pkt.config, pkt.roster, pkt.timeRemaining, snap, this.teamPalette);
           }
           resolve();
           return;
@@ -714,6 +728,7 @@ export class PeerNetworkManager {
           lobbyStage: 'weapon_select',
           inMatch: this.inMatch,
           timeRemaining: this.timeRemaining,
+          teamPalette: this.teamPalette,
           turfCells: turfSnap ? Array.from(turfSnap.cells) : undefined,
           upperTurfCells:
             turfSnap?.upperCells && turfSnap.upperCells.length > 0
@@ -806,6 +821,9 @@ export class PeerNetworkManager {
     if (pkt.type === 'roster_update') {
       this.roster = pkt.roster;
       this.config = pkt.config;
+      if (pkt.teamPalette) {
+        this.teamPalette = applyActiveTeamPalette(pkt.teamPalette);
+      }
       this.isHost = pkt.hostId === this.localPeerId;
       const selfMember = pkt.roster.find((m) => m.id === this.localPeerId);
       if (this.isHost) {
@@ -819,10 +837,13 @@ export class PeerNetworkManager {
     if (pkt.type === 'match_start') {
       this.config = pkt.config;
       this.roster = pkt.roster;
+      if (pkt.teamPalette) {
+        this.teamPalette = applyActiveTeamPalette(pkt.teamPalette);
+      }
       this.inMatch = true;
       this.timeRemaining = pkt.timeRemaining;
       this.emitLobby();
-      this.callbacks.onMatchStart(pkt.config, pkt.roster, pkt.timeRemaining);
+      this.callbacks.onMatchStart(pkt.config, pkt.roster, pkt.timeRemaining, undefined, this.teamPalette);
       return;
     }
     if (pkt.type === 'chat') {
@@ -927,6 +948,8 @@ export class PeerNetworkManager {
 
   startOnlineMatch(): void {
     if (!this.isHost && this.mode !== 'solo') return;
+    this.roster = randomizeTeamsForMatch(this.roster, this.config.cpuCount);
+    this.teamPalette = applyActiveTeamPalette(pickRandomTeamPalette(this.teamPalette.id));
     this.inMatch = true;
     this.timeRemaining = this.config.durationSec;
     const pkt: NetPacket = {
@@ -934,12 +957,13 @@ export class PeerNetworkManager {
       config: this.config,
       roster: this.roster,
       timeRemaining: this.timeRemaining,
+      teamPalette: this.teamPalette,
     };
     if (this.mode !== 'solo') {
       this.broadcast(pkt);
     }
     this.emitLobby();
-    this.callbacks.onMatchStart(this.config, this.roster, this.timeRemaining);
+    this.callbacks.onMatchStart(this.config, this.roster, this.timeRemaining, undefined, this.teamPalette);
   }
 
   sendPacket(pkt: NetPacket): void {
@@ -992,6 +1016,7 @@ export class PeerNetworkManager {
       config: this.config,
       hostId: this.localPeerId,
       lobbyStage: this.lobbyStage,
+      teamPalette: this.teamPalette,
     });
   }
 
@@ -1015,6 +1040,7 @@ export class PeerNetworkManager {
       config: this.config,
       lobbyStage: this.lobbyStage,
       inMatch: this.inMatch,
+      teamPalette: this.teamPalette,
     });
   }
 

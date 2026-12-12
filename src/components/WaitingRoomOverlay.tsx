@@ -208,7 +208,7 @@ export function WaitingRoomOverlay({
                 className="absolute bottom-0 left-0 right-0 transition-all duration-75"
                 style={{
                   height: `${Math.max(0, Math.min(100, hud.localInk))}%`,
-                  backgroundColor: hud.localTeam === 'orange' ? '#ff5a1f' : '#00b4d8',
+                  backgroundColor: hud.teamPalette[hud.localTeam].hex,
                 }}
               />
             </div>
@@ -315,7 +315,7 @@ export function WaitingRoomOverlay({
                       <>
                         <span
                           className="font-black mr-1"
-                          style={{ color: msg.team === 'orange' ? '#d9480f' : '#007799' }}
+                          style={{ color: hud.teamPalette[msg.team === 'orange' ? 'orange' : 'cyan'].dark }}
                         >
                           {msg.senderName}:
                         </span>

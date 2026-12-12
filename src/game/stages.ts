@@ -49,14 +49,14 @@ const SCHOOL_BUILDINGS_OBSTACLES: ArenaObstacle[] = [
   // Enclosed Outer Perimeter Walls (Indoor Shell)
   { id: 'sb-outer-n', kind: 'building_wall', x: 0, z: -25.4, width: 68, depth: 1.2, height: 5.8, zone: 'perimeter' },
   { id: 'sb-outer-s', kind: 'building_wall', x: 0, z: 25.4, width: 68, depth: 1.2, height: 5.8, zone: 'perimeter' },
-  { id: 'sb-outer-w', kind: 'building_wall', x: -33.4, z: 0, width: 1.2, depth: 50, height: 5.8, zone: 'perimeter' },
-  { id: 'sb-outer-e', kind: 'building_wall', x: 33.4, z: 0, width: 1.2, depth: 50, height: 5.8, zone: 'perimeter' },
+  { id: 'sb-outer-w', kind: 'building_wall', x: -33.4, z: 0, width: 1.2, depth: 49.6, height: 5.8, zone: 'perimeter' },
+  { id: 'sb-outer-e', kind: 'building_wall', x: 33.4, z: 0, width: 1.2, depth: 49.6, height: 5.8, zone: 'perimeter' },
 
   // Wing Dividing Corridor Walls (West 中央棟 / Center コモンズ / East 高校棟) with 3 wide doorways
-  { id: 'sb-div-w1', kind: 'building_wall', x: -11.5, z: -16.5, width: 1.1, depth: 15, height: 5.2, zone: 'indoor' },
-  { id: 'sb-div-w2', kind: 'building_wall', x: -11.5, z: 16.5, width: 1.1, depth: 15, height: 5.2, zone: 'indoor' },
-  { id: 'sb-div-e1', kind: 'building_wall', x: 11.5, z: -16.5, width: 1.1, depth: 15, height: 5.2, zone: 'indoor' },
-  { id: 'sb-div-e2', kind: 'building_wall', x: 11.5, z: 16.5, width: 1.1, depth: 15, height: 5.2, zone: 'indoor' },
+  { id: 'sb-div-w1', kind: 'building_wall', x: -11.5, z: -17.3, width: 1.1, depth: 15, height: 5.2, zone: 'indoor' },
+  { id: 'sb-div-w2', kind: 'building_wall', x: -11.5, z: 17.3, width: 1.1, depth: 15, height: 5.2, zone: 'indoor' },
+  { id: 'sb-div-e1', kind: 'building_wall', x: 11.5, z: -17.3, width: 1.1, depth: 15, height: 5.2, zone: 'indoor' },
+  { id: 'sb-div-e2', kind: 'building_wall', x: 11.5, z: 17.3, width: 1.1, depth: 15, height: 5.2, zone: 'indoor' },
 
   // Classroom Partition Walls (leaving staircases and central corridor wide open)
   { id: 'sb-room-nw', kind: 'building_wall', x: -16.5, z: -7.5, width: 7.0, depth: 1.0, height: 3.1, zone: 'indoor' },
@@ -74,7 +74,7 @@ const SCHOOL_BUILDINGS_OBSTACLES: ArenaObstacle[] = [
   // 中学棟コモンズ 2F 中央ブリッジ (connects West 2F ↔ East 2F across North & South & Center!)
   { id: 'sb-2f-bridge-n', kind: 'upper_floor', x: 0, z: -15.5, width: 24, depth: 6.5, height: 3.2, baseY: 2.9, climbable: true, zone: '2f' },
   { id: 'sb-2f-bridge-s', kind: 'upper_floor', x: 0, z: 15.5, width: 24, depth: 6.5, height: 3.2, baseY: 2.9, climbable: true, zone: '2f' },
-  { id: 'sb-2f-commons', kind: 'upper_floor', x: 0, z: 0, width: 11, depth: 25, height: 3.2, baseY: 2.9, climbable: true, zone: '2f' },
+  { id: 'sb-2f-commons', kind: 'upper_floor', x: 0, z: 0, width: 11, depth: 24.5, height: 3.2, baseY: 2.9, climbable: true, zone: '2f' },
 
   // 4 Wide Staircases connecting 1F <-> 2F (Center North/South, West, East)
   { id: 'sb-stairs-cn', kind: 'stairs', x: 0, z: -19.5, width: 4.5, depth: 7.5, height: 3.2, baseY: 0, slopeDir: 'pz', climbable: true, zone: 'stairs' },
@@ -105,8 +105,8 @@ const SCHOOL_BUILDINGS_OBSTACLES: ArenaObstacle[] = [
 const GYM_HALL_OBSTACLES: ArenaObstacle[] = [
   // Enclosed Gym Walls (with wide South corridor openings)
   { id: 'gym-wall-n', kind: 'building_wall', x: 0, z: -23.4, width: 64, depth: 1.2, height: 6.2, zone: 'gym' },
-  { id: 'gym-wall-w', kind: 'building_wall', x: -31.4, z: 0, width: 1.2, depth: 47, height: 6.2, zone: 'gym' },
-  { id: 'gym-wall-e', kind: 'building_wall', x: 31.4, z: 0, width: 1.2, depth: 47, height: 6.2, zone: 'gym' },
+  { id: 'gym-wall-w', kind: 'building_wall', x: -31.4, z: 0, width: 1.2, depth: 45.6, height: 6.2, zone: 'gym' },
+  { id: 'gym-wall-e', kind: 'building_wall', x: 31.4, z: 0, width: 1.2, depth: 45.6, height: 6.2, zone: 'gym' },
   { id: 'gym-wall-sw', kind: 'building_wall', x: -17, z: 23.4, width: 28, depth: 1.2, height: 5.6, zone: 'gym' },
   { id: 'gym-wall-se', kind: 'building_wall', x: 17, z: 23.4, width: 28, depth: 1.2, height: 5.6, zone: 'gym' },
   // South Hallway Partition (Toilets & Cafe/High School entrance hall, Page 3)
@@ -171,11 +171,11 @@ const CAMPUS_GROUNDS_OBSTACLES: ArenaObstacle[] = [
 // - East: 高校棟 (1F・2F教室群 + 2F連絡スカイブリッジ ↔ 大体育館/中央棟)
 const MEGA_CAMPUS_OBSTACLES: ArenaObstacle[] = [
   // --- 1. 中央棟 (West-South: x in [-50, -14], z in [-6, 20]) ---
-  { id: 'mc-chuo-w', kind: 'building_wall', x: -50.4, z: 7, width: 1.2, depth: 26, height: 5.8, zone: 'chuo' },
-  { id: 'mc-chuo-n1', kind: 'building_wall', x: -40, z: -6.5, width: 20, depth: 1.2, height: 5.4, zone: 'chuo' },
+  { id: 'mc-chuo-w', kind: 'building_wall', x: -50.4, z: 6.5, width: 1.2, depth: 24.8, height: 5.8, zone: 'chuo' },
+  { id: 'mc-chuo-n1', kind: 'building_wall', x: -41, z: -6.5, width: 20, depth: 1.2, height: 5.4, zone: 'chuo' },
   { id: 'mc-chuo-n2', kind: 'building_wall', x: -20, z: -6.5, width: 12, depth: 1.2, height: 5.4, zone: 'chuo' },
-  { id: 'mc-chuo-s1', kind: 'building_wall', x: -42, z: 19.5, width: 16, depth: 1.2, height: 5.4, zone: 'chuo' },
-  { id: 'mc-chuo-e1', kind: 'building_wall', x: -14, z: -1.5, width: 1.2, depth: 9, height: 5.0, zone: 'chuo' },
+  { id: 'mc-chuo-s1', kind: 'building_wall', x: -43, z: 19.5, width: 16, depth: 1.2, height: 5.4, zone: 'chuo' },
+  { id: 'mc-chuo-e1', kind: 'building_wall', x: -14, z: -1.5, width: 1.2, depth: 8.8, height: 5.0, zone: 'chuo' },
   { id: 'mc-chuo-e2', kind: 'building_wall', x: -14, z: 15, width: 1.2, depth: 9, height: 5.0, zone: 'chuo' },
   // 中央棟 2F バルコニー＆美術室 (y = 3.4)
   { id: 'mc-chuo-2f', kind: 'upper_floor', x: -32, z: 6.5, width: 22, depth: 13, height: 3.4, baseY: 3.1, climbable: true, zone: 'chuo_2f' },
@@ -188,11 +188,11 @@ const MEGA_CAMPUS_OBSTACLES: ArenaObstacle[] = [
   { id: 'mc-bb-chuo', kind: 'blackboard', x: -48, z: 1, width: 0.7, depth: 4.6, height: 2.2, zone: 'chuo' },
 
   // --- 2. 中学棟 (South: x in [-34, 8], z in [22, 39]) ---
-  { id: 'mc-jhs-w', kind: 'building_wall', x: -34, z: 30.5, width: 1.2, depth: 17, height: 5.4, zone: 'chugaku' },
-  { id: 'mc-jhs-e', kind: 'building_wall', x: 8, z: 30.5, width: 1.2, depth: 17, height: 5.4, zone: 'chugaku' },
-  { id: 'mc-jhs-s', kind: 'building_wall', x: -13, z: 38.8, width: 42, depth: 1.2, height: 5.6, zone: 'chugaku' },
-  { id: 'mc-jhs-n1', kind: 'building_wall', x: -24, z: 22.5, width: 14, depth: 1.2, height: 4.6, zone: 'chugaku' },
-  { id: 'mc-jhs-n2', kind: 'building_wall', x: 2, z: 22.5, width: 12, depth: 1.2, height: 4.6, zone: 'chugaku' },
+  { id: 'mc-jhs-w', kind: 'building_wall', x: -34, z: 30.1, width: 1.2, depth: 16.2, height: 5.4, zone: 'chugaku' },
+  { id: 'mc-jhs-e', kind: 'building_wall', x: 8, z: 30.1, width: 1.2, depth: 16.2, height: 5.4, zone: 'chugaku' },
+  { id: 'mc-jhs-s', kind: 'building_wall', x: -13, z: 38.8, width: 43.2, depth: 1.2, height: 5.6, zone: 'chugaku' },
+  { id: 'mc-jhs-n1', kind: 'building_wall', x: -26.4, z: 22.6, width: 14, depth: 1.2, height: 4.6, zone: 'chugaku' },
+  { id: 'mc-jhs-n2', kind: 'building_wall', x: 1.4, z: 22.6, width: 12, depth: 1.2, height: 4.6, zone: 'chugaku' },
   // 中学棟 2F コモンズデッキ (y = 3.4)
   { id: 'mc-jhs-2f', kind: 'upper_floor', x: -15, z: 31, width: 20, depth: 9, height: 3.4, baseY: 3.1, climbable: true, zone: 'chugaku_2f' },
   { id: 'mc-jhs-stairs', kind: 'stairs', x: -1.5, z: 31, width: 7.0, depth: 4.6, height: 3.4, baseY: 0, slopeDir: 'nx', climbable: true, zone: 'chugaku_2f' },
@@ -200,26 +200,26 @@ const MEGA_CAMPUS_OBSTACLES: ArenaObstacle[] = [
   { id: 'mc-jhs-lock', kind: 'locker', x: -15, z: 37.2, width: 7.0, depth: 1.2, height: 1.8, zone: 'chugaku' },
 
   // --- 3. 高校棟 (East: x in [18, 52], z in [-4, 34]) ---
-  { id: 'mc-hs-e', kind: 'building_wall', x: 51.8, z: 15, width: 1.2, depth: 38, height: 6.0, zone: 'koko' },
-  { id: 'mc-hs-s', kind: 'building_wall', x: 35, z: 34, width: 34, depth: 1.2, height: 5.6, zone: 'koko' },
+  { id: 'mc-hs-e', kind: 'building_wall', x: 51.8, z: 14.3, width: 1.2, depth: 38.2, height: 6.0, zone: 'koko' },
+  { id: 'mc-hs-s', kind: 'building_wall', x: 35, z: 34, width: 34.8, depth: 1.2, height: 5.6, zone: 'koko' },
   { id: 'mc-hs-w1', kind: 'building_wall', x: 18.5, z: -1.0, width: 1.2, depth: 7, height: 5.2, zone: 'koko' },
   { id: 'mc-hs-w2', kind: 'building_wall', x: 18.5, z: 22.5, width: 1.2, depth: 17, height: 5.2, zone: 'koko' },
   { id: 'mc-hs-div', kind: 'building_wall', x: 35, z: 14, width: 18, depth: 1.1, height: 3.2, zone: 'koko' },
   // 高校棟 2F 教室デッキ (y = 3.4) + 階段 + 大体育館連絡ブリッジ
   { id: 'mc-hs-2f', kind: 'upper_floor', x: 35, z: 12, width: 18, depth: 24, height: 3.4, baseY: 3.1, climbable: true, zone: 'koko_2f' },
   { id: 'mc-hs-stairs', kind: 'stairs', x: 35, z: 28, width: 4.8, depth: 8.0, height: 3.4, baseY: 0, slopeDir: 'nz', climbable: true, zone: 'koko_2f' },
-  { id: 'mc-hs-gym-bridge', kind: 'upper_floor', x: 35, z: -6, width: 7.5, depth: 13, height: 3.4, baseY: 3.1, climbable: true, zone: 'koko_2f' },
-  { id: 'mc-hs-2f-rail', kind: 'wall', x: 26.5, z: 12, width: 0.6, depth: 18, height: 4.3, baseY: 3.4, zone: 'koko_2f' },
+  { id: 'mc-hs-gym-bridge', kind: 'upper_floor', x: 35, z: -6.25, width: 7.5, depth: 12.5, height: 3.4, baseY: 3.1, climbable: true, zone: 'koko_2f' },
+  { id: 'mc-hs-2f-rail', kind: 'wall', x: 26.3, z: 16.2, width: 0.6, depth: 11.0, height: 4.3, baseY: 3.4, zone: 'koko_2f' },
   { id: 'mc-hs-desk1', kind: 'desk', x: 31, z: 4, width: 3.4, depth: 1.7, height: 1.05, climbable: true, zone: 'koko' },
   { id: 'mc-hs-desk2', kind: 'desk', x: 43, z: 22, width: 3.4, depth: 1.7, height: 1.05, climbable: true, zone: 'koko' },
   { id: 'mc-hs-bb', kind: 'blackboard', x: 49.5, z: 4, width: 0.7, depth: 4.6, height: 2.2, zone: 'koko' },
 
   // --- 4. 大体育館 (North-East: x in [16, 52], z in [-38, -12]) ---
-  { id: 'mc-gym-n', kind: 'building_wall', x: 34, z: -38.4, width: 36, depth: 1.2, height: 6.2, zone: 'gym' },
-  { id: 'mc-gym-e', kind: 'building_wall', x: 51.8, z: -25, width: 1.2, depth: 26, height: 6.2, zone: 'gym' },
-  { id: 'mc-gym-w1', kind: 'building_wall', x: 16.5, z: -32, width: 1.2, depth: 11, height: 5.4, zone: 'gym' },
-  { id: 'mc-gym-s1', kind: 'building_wall', x: 24, z: -12.5, width: 14, depth: 1.2, height: 5.2, zone: 'gym' },
-  { id: 'mc-gym-s2', kind: 'building_wall', x: 45.5, z: -12.5, width: 12, depth: 1.2, height: 5.2, zone: 'gym' },
+  { id: 'mc-gym-n', kind: 'building_wall', x: 34, z: -38.4, width: 36.8, depth: 1.2, height: 6.2, zone: 'gym' },
+  { id: 'mc-gym-e', kind: 'building_wall', x: 51.8, z: -25.4, width: 1.2, depth: 24.8, height: 6.2, zone: 'gym' },
+  { id: 'mc-gym-w1', kind: 'building_wall', x: 16.5, z: -32.3, width: 1.2, depth: 11, height: 5.4, zone: 'gym' },
+  { id: 'mc-gym-s1', kind: 'building_wall', x: 23.5, z: -12.5, width: 14, depth: 1.2, height: 5.2, zone: 'gym' },
+  { id: 'mc-gym-s2', kind: 'building_wall', x: 45.2, z: -12.5, width: 12, depth: 1.2, height: 5.2, zone: 'gym' },
   // 大体育館 2F 観客席デッキ (y = 3.4) + 西階段 + 東ステージ
   { id: 'mc-gym-2f', kind: 'upper_floor', x: 35, z: -32.5, width: 22, depth: 8, height: 3.4, baseY: 3.1, climbable: true, zone: 'gym_2f' },
   { id: 'mc-gym-stairs', kind: 'stairs', x: 20.5, z: -32.5, width: 7.0, depth: 4.6, height: 3.4, baseY: 0, slopeDir: 'px', climbable: true, zone: 'gym_2f' },
@@ -239,7 +239,7 @@ const MEGA_CAMPUS_OBSTACLES: ArenaObstacle[] = [
   { id: 'mc-koryu-2f', kind: 'upper_floor', x: 7.5, z: -6, width: 9, depth: 9, height: 3.4, baseY: 3.1, climbable: true, zone: 'courtyard_2f' },
   { id: 'mc-koryu-stairs', kind: 'stairs', x: 7.5, z: 2, width: 4.2, depth: 7.0, height: 3.4, baseY: 0, slopeDir: 'nz', climbable: true, zone: 'courtyard_2f' },
   { id: 'mc-chuo-skybridge', kind: 'upper_floor', x: -11, z: 8.0, width: 20, depth: 4.4, height: 3.4, baseY: 3.1, climbable: true, zone: 'courtyard_2f' },
-  { id: 'mc-center-skybridge', kind: 'upper_floor', x: 14, z: 8.0, width: 26, depth: 4.4, height: 3.4, baseY: 3.1, climbable: true, zone: 'courtyard_2f' },
+  { id: 'mc-center-skybridge', kind: 'upper_floor', x: 12.5, z: 8.0, width: 27, depth: 4.4, height: 3.4, baseY: 3.1, climbable: true, zone: 'courtyard_2f' },
   { id: 'mc-wall-n', kind: 'wall', x: -4, z: -8, width: 4.8, depth: 1.2, height: 1.45, zone: 'courtyard' },
   { id: 'mc-wall-s', kind: 'wall', x: 0, z: 14, width: 5.0, depth: 1.2, height: 1.45, zone: 'courtyard' },
 ];
@@ -402,8 +402,8 @@ export const WAITING_CLASSROOM_STAGE: StageSpec = {
     { id: 'wr-lock-s', kind: 'locker', x: -9.0, z: 9.2, width: 6.5, depth: 1.1, height: 1.8, zone: 'classroom' },
 
     // Dividing doorway wall between Classroom (West) and Practice Zone (East), open center z in [-3.8, 3.8]
-    { id: 'wr-div-n', kind: 'building_wall', x: 2.0, z: -7.0, width: 1.0, depth: 6.2, height: 3.8, zone: 'divider' },
-    { id: 'wr-div-s', kind: 'building_wall', x: 2.0, z: 7.0, width: 1.0, depth: 6.2, height: 3.8, zone: 'divider' },
+    { id: 'wr-div-n', kind: 'building_wall', x: 2.0, z: -7.0, width: 1.0, depth: 6.0, height: 3.8, zone: 'divider' },
+    { id: 'wr-div-s', kind: 'building_wall', x: 2.0, z: 7.0, width: 1.0, depth: 6.0, height: 3.8, zone: 'divider' },
 
     // East Adjacent Weapon Practice Zone (x >= 2.0)
     { id: 'wr-prac-plat', kind: 'platform', x: 9.5, z: 0, width: 3.8, depth: 3.8, height: 0.75, climbable: true, zone: 'practice' },

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Copy, Crown, MapPin, Send, Swords, Users } from 'lucide-react';
 import { STAGE_LIST } from '../game/stages';
-import type { ChatMessage, MatchConfig, RosterMember, RoomMode, StageId } from '../game/types';
+import type { ChatMessage, MatchConfig, RosterMember, RoomMode, StageId, TeamPalette } from '../game/types';
 
 interface HostSetupScreenProps {
   mode: RoomMode;
   roomCode: string;
   config: MatchConfig;
   roster: RosterMember[];
+  teamPalette: TeamPalette;
   chatMessages: ChatMessage[];
   onUpdateConfig: (partial: Partial<MatchConfig>) => void;
   onStartMatch: () => void;
@@ -21,6 +22,7 @@ export function HostSetupScreen({
   roomCode,
   config,
   roster,
+  teamPalette,
   chatMessages,
   onUpdateConfig,
   onStartMatch,
@@ -123,7 +125,7 @@ export function HostSetupScreen({
               <span
                 key={m.id}
                 className="inline-flex items-center gap-1 rounded-lg border-2 border-[#102033] px-2 py-0.5 text-[11px] font-black text-white"
-                style={{ backgroundColor: m.team === 'orange' ? '#ff5a1f' : '#00b4d8' }}
+                style={{ backgroundColor: teamPalette[m.team].hex }}
               >
                 {m.isHost && <Crown className="w-3 h-3 text-[#ffe066]" />}
                 <span>{m.name}</span>
@@ -283,7 +285,7 @@ export function HostSetupScreen({
                       <>
                         <span
                           className="font-black mr-1"
-                          style={{ color: msg.team === 'orange' ? '#d9480f' : '#007799' }}
+                          style={{ color: teamPalette[msg.team === 'orange' ? 'orange' : 'cyan'].dark }}
                         >
                           {msg.senderName}:
                         </span>

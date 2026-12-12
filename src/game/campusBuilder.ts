@@ -363,17 +363,18 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
       const dirSign = obs.slopeDir === 'nx' || obs.slopeDir === 'nz' ? -1 : 1;
       const offset = fracPos * (isAlongX ? obs.width : obs.depth) * dirSign;
 
-      const treadW = isAlongX ? stepLen * 1.04 : obs.width * 0.92;
-      const treadD = isAlongX ? obs.depth * 0.92 : stepLen * 1.04;
+      // Exact stepLen width/depth (zero overlap between adjacent steps so side triangles never Z-fight)
+      const treadW = isAlongX ? stepLen : obs.width * 0.92;
+      const treadD = isAlongX ? obs.depth * 0.92 : stepLen;
       const tread = new THREE.Mesh(new THREE.BoxGeometry(treadW, h, treadD), stairStepMat);
       tread.position.set(isAlongX ? offset : 0, h * 0.5, isAlongX ? 0 : offset);
       group.add(tread);
 
       const nose = new THREE.Mesh(
-        new THREE.BoxGeometry(isAlongX ? stepLen * 0.22 : treadW, 0.05, isAlongX ? treadD : stepLen * 0.22),
+        new THREE.BoxGeometry(isAlongX ? stepLen * 0.24 : treadW * 0.98, 0.036, isAlongX ? treadD * 0.98 : stepLen * 0.24),
         stairNoseMat,
       );
-      nose.position.set(isAlongX ? offset : 0, h + 0.015, isAlongX ? 0 : offset);
+      nose.position.set(isAlongX ? offset : 0, h + 0.018, isAlongX ? 0 : offset);
       group.add(nose);
     }
 
@@ -400,17 +401,21 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
       group.add(rail);
     }
   } else if (obs.kind === 'upper_floor') {
-    const slabMat = new THREE.MeshStandardMaterial({ color: 0xe6dac6, roughness: 0.72, metalness: 0.03 });
-    const slab = new THREE.Mesh(new THREE.BoxGeometry(obs.width, localH, obs.depth), slabMat);
-    slab.position.y = localH * 0.5;
+    const slabH = Math.max(0.12, localH - 0.08);
+    const slabMat = new THREE.MeshStandardMaterial({ color: 0x3b4d63, roughness: 0.62, metalness: 0.06 });
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(obs.width, slabH, obs.depth), slabMat);
+    slab.position.y = slabH * 0.5;
     group.add(slab);
 
+    // Flush cream top surface plate (no overhang so adjacent 2F decks meet cleanly without Z-fighting)
+    const deckMat = new THREE.MeshStandardMaterial({ color: 0xe6dac6, roughness: 0.72, metalness: 0.03 });
     const trim = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width + 0.14, 0.12, obs.depth + 0.14),
-      new THREE.MeshStandardMaterial({ color: 0x3b4d63, roughness: 0.55 }),
+      new THREE.BoxGeometry(obs.width, 0.08, obs.depth),
+      deckMat,
     );
-    trim.position.y = localH - 0.06;
+    trim.position.y = localH - 0.04;
     group.add(trim);
+    group.userData.ceilingMaterials = [slabMat, deckMat];
 
     // Subtle structural pillars at extreme corners extending down to 1F ground (purely decorative)
     if (baseY >= 2.0 && obs.width >= 6 && obs.depth >= 6) {
@@ -441,7 +446,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     }
 
     const pad = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.05, 0.72), creamMat);
-    pad.position.set(-0.55, localH + 0.025, 0.1);
+    pad.position.set(-0.55, localH + 0.03, 0.1);
     pad.rotation.y = 0.15;
     group.add(pad);
 
@@ -480,7 +485,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     group.add(canvasMesh);
 
     const artBlob = new THREE.Mesh(
-      new THREE.BoxGeometry(0.75, 0.55, 0.095),
+      new THREE.BoxGeometry(0.75, 0.55, 0.105),
       new THREE.MeshStandardMaterial({ color: 0xfb8500, roughness: 0.4 }),
     );
     artBlob.position.set(0, 1.3, 0.145);
@@ -673,32 +678,41 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     rim.position.y = localH - 0.06;
     group.add(rim);
   } else if (obs.kind === 'building_wall') {
+    const baseH = localH * 0.34;
+    const trimH = 0.18;
+    const upperH = Math.max(0.2, localH - baseH - trimH);
+    const isHorizontalWall = obs.width >= obs.depth;
+
     const base = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width, localH * 0.34, obs.depth),
+      new THREE.BoxGeometry(obs.width, baseH, obs.depth),
       woodMat,
     );
-    base.position.y = localH * 0.17;
+    base.position.y = baseH * 0.5;
     group.add(base);
 
     const upper = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width * 0.96, localH * 0.56, obs.depth * 0.99),
+      new THREE.BoxGeometry(obs.width * 0.995, upperH, obs.depth * 0.995),
       creamMat,
     );
-    upper.position.y = localH * 0.62;
+    upper.position.y = baseH + upperH * 0.5;
     group.add(upper);
 
     const windowBand = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width + 0.05, localH * 0.22, obs.depth * 0.82),
+      new THREE.BoxGeometry(
+        isHorizontalWall ? obs.width * 0.9 : obs.width + 0.04,
+        localH * 0.22,
+        isHorizontalWall ? obs.depth + 0.04 : obs.depth * 0.9,
+      ),
       new THREE.MeshStandardMaterial({ color: 0x8ecae6, roughness: 0.25, metalness: 0.1 }),
     );
-    windowBand.position.y = localH * 0.66;
+    windowBand.position.y = baseH + upperH * 0.54;
     group.add(windowBand);
 
     const trim = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width + 0.08, 0.18, obs.depth + 0.08),
+      new THREE.BoxGeometry(obs.width, trimH, obs.depth),
       new THREE.MeshStandardMaterial({ color: 0x3b4d63, roughness: 0.6 }),
     );
-    trim.position.y = localH - 0.09;
+    trim.position.y = localH - trimH * 0.5;
     group.add(trim);
   } else {
     // Low brick-and-tile campus cover wall / 2F safety railing
@@ -719,13 +733,14 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
         roughness: isRail ? 0.3 : 0.72,
         transparent: isRail,
         opacity: isRail ? 0.72 : 1.0,
+        depthWrite: !isRail,
       }),
     );
     wallBody.position.y = plinthH + bodyH * 0.5;
     group.add(wallBody);
 
     const coping = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width * 1.04, 0.16, obs.depth * 1.04),
+      new THREE.BoxGeometry(obs.width * 1.02, 0.16, obs.depth * 1.02),
       creamMat,
     );
     coping.position.y = localH - 0.08;
@@ -741,11 +756,29 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
   return group;
 }
 
+export interface CharacterAnimParams {
+  vx: number;
+  vy: number;
+  vz: number;
+  grounded: boolean;
+  submerging: boolean;
+  onOwnInk: boolean;
+  shooting: boolean;
+  hitFlash: boolean;
+  specialActive: boolean;
+  inkFrac: number;
+  team: TeamId;
+}
+
 export interface CharacterVisualRig {
   root: THREE.Group;
   humanoidGroup: THREE.Group;
+  upperBodyGroup: THREE.Group;
   squidGroup: THREE.Group;
   inkLiquidMesh: THREE.Mesh;
+  leftHip: THREE.Group;
+  rightHip: THREE.Group;
+  leftArmGroup: THREE.Group;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
   blasterGroup: THREE.Group;
@@ -753,6 +786,7 @@ export interface CharacterVisualRig {
   bodyMaterials: THREE.MeshStandardMaterial[];
   shadowDisc: THREE.Mesh;
   nameSprite: THREE.Sprite;
+  updateAnimation: (dt: number, nowSec: number, params: CharacterAnimParams) => void;
   updateTeamColor: (team: TeamId) => void;
   updateNameLabel: (name: string, team: TeamId, isSelf: boolean) => void;
   setWeapon: (weapon: WeaponId) => void;
@@ -931,19 +965,27 @@ export function createCharacterRig(
     }),
   );
   shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.032;
+  shadowDisc.position.y = 0.042;
   root.add(shadowDisc);
 
   const humanoidGroup = new THREE.Group();
   root.add(humanoidGroup);
 
+  const leftHip = new THREE.Group();
+  leftHip.position.set(-0.16, 0.52, 0);
+  humanoidGroup.add(leftHip);
+
+  const rightHip = new THREE.Group();
+  rightHip.position.set(0.16, 0.52, 0);
+  humanoidGroup.add(rightHip);
+
   const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.52, 0.24), uniformMat);
-  leftLeg.position.set(-0.16, 0.26, 0);
-  humanoidGroup.add(leftLeg);
+  leftLeg.position.set(0, -0.26, 0);
+  leftHip.add(leftLeg);
 
   const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.52, 0.24), uniformMat);
-  rightLeg.position.set(0.16, 0.26, 0);
-  humanoidGroup.add(rightLeg);
+  rightLeg.position.set(0, -0.26, 0);
+  rightHip.add(rightLeg);
 
   const shoeGeo = new THREE.BoxGeometry(0.22, 0.12, 0.34);
   const leftShoe = new THREE.Mesh(shoeGeo, teamMat);
@@ -954,47 +996,68 @@ export function createCharacterRig(
   rightShoe.position.set(0, -0.22, -0.04);
   rightLeg.add(rightShoe);
 
+  const upperBodyGroup = new THREE.Group();
+  upperBodyGroup.position.set(0, 0.54, 0);
+  humanoidGroup.add(upperBodyGroup);
+
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.66, 0.34), uniformMat);
-  torso.position.y = 0.84;
-  humanoidGroup.add(torso);
+  torso.position.y = 0.3;
+  upperBodyGroup.add(torso);
 
   const sash = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.46, 0.36), teamMat);
-  sash.position.y = 0.78;
-  humanoidGroup.add(sash);
+  sash.position.y = 0.24;
+  upperBodyGroup.add(sash);
 
   const tankOuter = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.56, 12), glassMat);
-  tankOuter.position.set(0, 0.88, 0.28);
-  humanoidGroup.add(tankOuter);
+  tankOuter.position.set(0, 0.34, 0.28);
+  upperBodyGroup.add(tankOuter);
 
   const tankCap = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.08, 12), metalMat);
-  tankCap.position.set(0, 1.18, 0.28);
-  humanoidGroup.add(tankCap);
+  tankCap.position.set(0, 0.64, 0.28);
+  upperBodyGroup.add(tankCap);
 
   const inkLiquidMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.48, 10), teamMat);
-  inkLiquidMesh.position.set(0, 0.86, 0.28);
-  humanoidGroup.add(inkLiquidMesh);
+  inkLiquidMesh.position.set(0, 0.32, 0.28);
+  upperBodyGroup.add(inkLiquidMesh);
 
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 12), skinMat);
-  head.position.y = 1.42;
-  humanoidGroup.add(head);
+  head.position.y = 0.88;
+  upperBodyGroup.add(head);
 
   const cap = new THREE.Mesh(
     new THREE.SphereGeometry(0.3, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
     teamMat,
   );
-  cap.position.y = 1.46;
-  humanoidGroup.add(cap);
+  cap.position.y = 0.92;
+  upperBodyGroup.add(cap);
 
   const visor = new THREE.Mesh(
     new THREE.BoxGeometry(0.42, 0.13, 0.14),
     new THREE.MeshStandardMaterial({ color: 0x102033, roughness: 0.15, metalness: 0.8 }),
   );
-  visor.position.set(0, 1.44, -0.22);
-  humanoidGroup.add(visor);
+  visor.position.set(0, 0.9, -0.22);
+  upperBodyGroup.add(visor);
+
+  const leftArmGroup = new THREE.Group();
+  leftArmGroup.position.set(-0.36, 0.52, 0);
+  upperBodyGroup.add(leftArmGroup);
+
+  const leftSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.34, 0.18), teamMat);
+  leftSleeve.position.set(0, -0.15, 0);
+  leftArmGroup.add(leftSleeve);
+
+  const leftHand = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), skinMat);
+  leftHand.position.set(0, -0.35, -0.02);
+  leftArmGroup.add(leftHand);
+
+  const rightSleeve = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.28, 0.18), teamMat);
+  rightSleeve.position.set(0.36, 0.42, -0.06);
+  rightSleeve.rotation.x = Math.PI * 0.34;
+  upperBodyGroup.add(rightSleeve);
 
   const blasterGroup = new THREE.Group();
-  blasterGroup.position.set(0.38, 0.86, -0.18);
-  humanoidGroup.add(blasterGroup);
+  blasterGroup.position.set(0.38, 0.32, -0.18);
+  upperBodyGroup.add(blasterGroup);
 
   const muzzlePoint = new THREE.Object3D();
   blasterGroup.add(muzzlePoint);
@@ -1015,7 +1078,7 @@ export function createCharacterRig(
     new THREE.MeshBasicMaterial({ color: teamCol, side: THREE.DoubleSide, transparent: true, opacity: 0.82 }),
   );
   rippleRing.rotation.x = -Math.PI / 2;
-  rippleRing.position.y = 0.04;
+  rippleRing.position.y = 0.048;
   squidGroup.add(rippleRing);
 
   const labelCanvas = document.createElement('canvas');
@@ -1063,11 +1126,22 @@ export function createCharacterRig(
     }
   });
 
+  let runPhase = 0;
+  let runWeight = 0;
+  let wasGrounded = true;
+  let landingSquash = 0;
+  let jumpStretch = 0;
+  let currentScaleY = 1;
+
   return {
     root,
     humanoidGroup,
+    upperBodyGroup,
     squidGroup,
     inkLiquidMesh,
+    leftHip,
+    rightHip,
+    leftArmGroup,
     leftLeg,
     rightLeg,
     blasterGroup,
@@ -1075,6 +1149,106 @@ export function createCharacterRig(
     bodyMaterials: [teamMat, uniformMat, skinMat],
     shadowDisc,
     nameSprite,
+    updateAnimation(dt: number, nowSec: number, params: CharacterAnimParams) {
+      const speed = Math.hypot(params.vx, params.vz);
+      const submergedVisible = params.submerging && params.onOwnInk && params.grounded;
+      humanoidGroup.visible = !submergedVisible;
+      squidGroup.visible = submergedVisible;
+
+      // Ink level inside backpack tank
+      inkLiquidMesh.scale.y = params.inkFrac;
+      inkLiquidMesh.position.y = 0.08 + params.inkFrac * 0.24;
+
+      // Landing / takeoff state transitions
+      if (!wasGrounded && params.grounded) {
+        landingSquash = 1.0;
+      } else if (wasGrounded && !params.grounded && params.vy > 1.4) {
+        jumpStretch = 1.0;
+      }
+      wasGrounded = params.grounded;
+      landingSquash = Math.max(0, landingSquash - dt * 5.8);
+      jumpStretch = Math.max(0, jumpStretch - dt * 4.5);
+
+      const moveFrac = Math.min(1, speed / 9.2);
+      const targetRunWeight = params.grounded && speed > 0.35 ? moveFrac : 0;
+      runWeight += (targetRunWeight - runWeight) * (1 - Math.exp(-16 * dt));
+
+      if (params.grounded && speed > 0.35) {
+        runPhase += dt * (5.6 + speed * 1.15);
+      }
+
+      const damp = 1 - Math.exp(-18 * dt);
+      if (params.grounded) {
+        const stride = Math.sin(runPhase) * 0.85 * runWeight;
+        const idleBreath = Math.sin(nowSec * 3.2) * (1 - runWeight);
+        leftHip.rotation.x += (stride - leftHip.rotation.x) * damp;
+        rightHip.rotation.x += (-stride - rightHip.rotation.x) * damp;
+        leftArmGroup.rotation.x += ((-stride * 0.85 + idleBreath * 0.04) - leftArmGroup.rotation.x) * damp;
+        leftArmGroup.rotation.z += ((0.12 + runWeight * 0.14) - leftArmGroup.rotation.z) * damp;
+
+        const targetLean = -0.21 * runWeight + (params.shooting ? -0.06 : 0);
+        upperBodyGroup.rotation.x += (targetLean - upperBodyGroup.rotation.x) * damp;
+        upperBodyGroup.rotation.y += ((Math.cos(runPhase) * 0.1 * runWeight) - upperBodyGroup.rotation.y) * damp;
+        upperBodyGroup.position.y = 0.54 + idleBreath * 0.02;
+
+        const bounce = Math.abs(Math.sin(runPhase)) * 0.12 * runWeight;
+        humanoidGroup.position.y += (bounce - humanoidGroup.position.y) * damp;
+      } else {
+        // Distinct airborne jump / fall animation
+        const ascending = params.vy >= 0;
+        const targetLeftHip = ascending ? 0.78 : -0.34;
+        const targetRightHip = ascending ? -0.52 : 0.38;
+        const targetLeftArmX = ascending ? 0.95 : 0.35;
+        const targetLeftArmZ = ascending ? 0.45 : 0.62;
+        leftHip.rotation.x += (targetLeftHip - leftHip.rotation.x) * damp;
+        rightHip.rotation.x += (targetRightHip - rightHip.rotation.x) * damp;
+        leftArmGroup.rotation.x += (targetLeftArmX - leftArmGroup.rotation.x) * damp;
+        leftArmGroup.rotation.z += (targetLeftArmZ - leftArmGroup.rotation.z) * damp;
+        upperBodyGroup.rotation.x += ((ascending ? 0.1 : -0.14) - upperBodyGroup.rotation.x) * damp;
+        upperBodyGroup.rotation.y += (0 - upperBodyGroup.rotation.y) * damp;
+        humanoidGroup.position.y += (0 - humanoidGroup.position.y) * damp;
+      }
+
+      // Weapon bob & shooting recoil
+      const recoil = params.shooting ? Math.sin(nowSec * 38) * 0.075 : 0;
+      blasterGroup.position.y = 0.32 + Math.sin(runPhase * 2) * 0.032 * runWeight;
+      blasterGroup.rotation.x = recoil - 0.05 * runWeight;
+
+      // Volume-preserving squash & stretch
+      const airBoost = !params.grounded ? THREE.MathUtils.clamp(params.vy * 0.015, -0.05, 0.12) : 0;
+      const baseScaleY = params.submerging && !params.onOwnInk ? 0.72 : params.shooting ? 0.95 : 1.0;
+      const targetScaleY = THREE.MathUtils.clamp(
+        baseScaleY - landingSquash * 0.24 + jumpStretch * 0.14 + airBoost,
+        0.7,
+        1.22,
+      );
+      currentScaleY += (targetScaleY - currentScaleY) * (1 - Math.exp(-20 * dt));
+      const xzCompensate = 1 / Math.sqrt(Math.max(0.68, currentScaleY));
+      humanoidGroup.scale.set(xzCompensate, currentScaleY, xzCompensate);
+
+      // Squid swim fin wobble
+      if (submergedVisible) {
+        fin.rotation.z = Math.sin(nowSec * 16) * 0.24 * Math.min(1, speed / 7 + 0.3);
+        const ripplePulse = 1 + Math.sin(nowSec * 10) * 0.14;
+        rippleRing.scale.setScalar(ripplePulse);
+      }
+
+      shadowDisc.scale.setScalar(params.grounded ? 1.0 : 0.76);
+
+      // Hit flash / Special aura glow
+      for (const mat of [teamMat, uniformMat, skinMat]) {
+        if (params.hitFlash) {
+          mat.emissive.setHex(0xffffff);
+          mat.emissiveIntensity = 0.65;
+        } else if (params.specialActive) {
+          mat.emissive.setHex(TEAM_COLORS[params.team].num);
+          mat.emissiveIntensity = 0.35 + Math.sin(nowSec * 14) * 0.15;
+        } else {
+          mat.emissive.setHex(0x000000);
+          mat.emissiveIntensity = 0;
+        }
+      }
+    },
     updateTeamColor(newTeam: TeamId) {
       const c = TEAM_COLORS[newTeam].num;
       teamMat.color.setHex(c);
@@ -1169,6 +1343,14 @@ export function createFloatingWeaponShowcase(
   };
 }
 
+export interface UpperCeilingEntry {
+  obs: ArenaObstacle;
+  group: THREE.Group;
+  deckMaterials: THREE.MeshStandardMaterial[];
+  inkMat?: THREE.MeshPhysicalMaterial;
+  currentOpacity: number;
+}
+
 export interface BuiltCampusScene {
   stageGroup: THREE.Group;
   turfCanvas: HTMLCanvasElement;
@@ -1176,6 +1358,7 @@ export interface BuiltCampusScene {
   turfOverlayMesh: THREE.Mesh;
   upperTurfCanvas?: HTMLCanvasElement;
   upperTurfTexture?: THREE.CanvasTexture;
+  upperCeilings: UpperCeilingEntry[];
   dispose: () => void;
 }
 
@@ -1364,8 +1547,8 @@ export function buildStageEnvironment(
     envMapIntensity: 0.55,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const turfOverlayMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(stage.width, stage.depth),
@@ -1373,6 +1556,7 @@ export function buildStageEnvironment(
   );
   turfOverlayMesh.rotation.x = -Math.PI / 2;
   turfOverlayMesh.position.y = 0.03;
+  turfOverlayMesh.renderOrder = 1;
   turfOverlayMesh.receiveShadow = shadowsEnabled;
   stageGroup.add(turfOverlayMesh);
 
@@ -1397,11 +1581,25 @@ export function buildStageEnvironment(
   }
 
   // Playable Stage Cover Obstacles & Multi-Floor Decks
+  const upperCeilings: UpperCeilingEntry[] = [];
+  const upperCeilingByObsId = new Map<string, UpperCeilingEntry>();
   for (const obs of stage.obstacles) {
-    stageGroup.add(buildObstacleGroup(obs, shadowsEnabled));
+    const obsGroup = buildObstacleGroup(obs, shadowsEnabled);
+    stageGroup.add(obsGroup);
+    if (obs.kind === 'upper_floor') {
+      const deckMaterials = (obsGroup.userData.ceilingMaterials as THREE.MeshStandardMaterial[]) ?? [];
+      const entry: UpperCeilingEntry = {
+        obs,
+        group: obsGroup,
+        deckMaterials,
+        currentOpacity: 1.0,
+      };
+      upperCeilings.push(entry);
+      upperCeilingByObsId.set(obs.id, entry);
+    }
   }
 
-  // Optional 2F Upper-Floor Glossy Ink Canvas Overlay
+  // Optional 2F Upper-Floor Glossy Ink Canvas Overlay (individual material per deck so local ceiling fade stays isolated)
   let upperTurfCanvas: HTMLCanvasElement | undefined;
   let upperTurfTexture: THREE.CanvasTexture | undefined;
   if (stage.upperFloorY !== undefined) {
@@ -1413,22 +1611,21 @@ export function buildStageEnvironment(
     upperTurfTexture.anisotropy = maxAnisotropy;
     disposables.push(upperTurfTexture);
 
-    const upperOverlayMat = new THREE.MeshPhysicalMaterial({
-      map: upperTurfTexture,
-      transparent: true,
-      roughness: 0.24,
-      metalness: 0.02,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.18,
-      envMapIntensity: 0.55,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-
     for (const obs of stage.obstacles) {
       if (obs.kind !== 'upper_floor') continue;
+      const upperInkMat = new THREE.MeshPhysicalMaterial({
+        map: upperTurfTexture,
+        transparent: true,
+        roughness: 0.24,
+        metalness: 0.02,
+        clearcoat: 0.65,
+        clearcoatRoughness: 0.18,
+        envMapIntensity: 0.55,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
       const geo = new THREE.PlaneGeometry(obs.width, obs.depth);
       const posAttr = geo.attributes.position;
       const uvAttr = geo.attributes.uv;
@@ -1442,12 +1639,17 @@ export function buildStageEnvironment(
         uvAttr.setXY(i, u, v);
       }
       uvAttr.needsUpdate = true;
-      const upperMesh = new THREE.Mesh(geo, upperOverlayMat);
+      const upperMesh = new THREE.Mesh(geo, upperInkMat);
       upperMesh.rotation.x = -Math.PI / 2;
       upperMesh.position.set(obs.x, obs.height + 0.025, obs.z);
       upperMesh.renderOrder = 2;
       upperMesh.receiveShadow = shadowsEnabled;
       stageGroup.add(upperMesh);
+
+      const entry = upperCeilingByObsId.get(obs.id);
+      if (entry) {
+        entry.inkMat = upperInkMat;
+      }
     }
   }
 
@@ -1515,7 +1717,7 @@ export function buildStageEnvironment(
   addBuilding(-padX - 6, -padZ + 4, 9, 7, 11, 0, 0x6b705c, warmFacade, true, 'クラブ棟');
   addBuilding(-12, padZ + 4, 22, 11, 12, 0, 0x7a6c5d, creamFacade, false, 'ホール棟');
   addBuilding(padX + 4, 4, 12, 19, stage.depth * 0.82, 0, 0x455a64, creamFacade, false, '高校棟');
-  addBuilding(padX + 12, -4, 14, 7.5, 18, -0.15, 0x3b82f6, creamFacade, true, 'プール');
+  addBuilding(padX + 19, -4, 14, 7.5, 18, -0.15, 0x3b82f6, creamFacade, true, 'プール');
   addBuilding(padX - 6, padZ + 8, 16, 9, 12, 0, 0x6b705c, warmFacade, true, '小体育館');
   addBuilding(padX - 8, padZ + 24, 12, 5.5, 9, 0, 0x7c4f2b, warmFacade, true, '弓道場');
   addBuilding(-8, -padZ - 3, 22, 6.5, 10, -0.06, 0xc97b53, warmFacade, false, 'カフェテリア');
@@ -1528,11 +1730,11 @@ export function buildStageEnvironment(
     new THREE.MeshStandardMaterial({ color: 0xd6b88e, roughness: 0.92 }),
   );
   southGround.rotation.x = -Math.PI / 2;
-  southGround.position.set(0, -0.06, padZ + 32);
+  southGround.position.set(0, -0.07, padZ + 34);
   stageGroup.add(southGround);
   const g3Sign = makeSignSprite('第2・第3グラウンド', '#4ea854');
   disposables.push(g3Sign.tex);
-  g3Sign.sprite.position.set(0, 5.5, padZ + 32);
+  g3Sign.sprite.position.set(0, 5.5, padZ + 34);
   stageGroup.add(g3Sign.sprite);
 
   // If mega_campus, place floating signs above each indoor wing & ground area
@@ -1554,9 +1756,9 @@ export function buildStageEnvironment(
     }
   }
 
-  // High School Clock Tower landmark overlooking East wing
+  // High School Clock Tower landmark overlooking East wing (seated cleanly atop 高校棟 roof trim y=19.6)
   const tower = new THREE.Group();
-  tower.position.set(padX - 2, 19, 0);
+  tower.position.set(padX + 2, 19.6, 0);
   const towerBox = new THREE.Mesh(
     new THREE.BoxGeometry(3.6, 5.2, 3.6),
     new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.6 }),
@@ -1637,6 +1839,7 @@ export function buildStageEnvironment(
     turfOverlayMesh,
     upperTurfCanvas,
     upperTurfTexture,
+    upperCeilings,
     dispose() {
       scene.remove(stageGroup);
       disposables.forEach((d) => d.dispose());

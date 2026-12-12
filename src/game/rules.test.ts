@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_TEAM_PALETTE,
+  TEAM_COLORS,
   TurfGrid,
+  applyActiveTeamPalette,
   areAllHumansReady,
   assignBalancedTeam,
   buildCpuMembers,
@@ -13,8 +16,11 @@ import {
   getSupportHeightAt,
   isPointBlockedByObstacle,
   normalizeRoomCode,
+  pickRandomTeamPalette,
+  randomizeTeamsForMatch,
   resolveObstacleCollision,
   selectNextHost,
+  shouldFadeCeilingForView,
   stepPlayerState,
 } from './rules';
 import { STAGE_LIST, WAITING_CLASSROOM_STAGE, getStageSpec } from './stages';
@@ -214,3 +220,82 @@ test('Multi-floor stages allow walking under 2F decks, climbing stairs, and pain
   assert.equal(blockRes.blocked, true);
   assert.equal(blockRes.hitObstacle?.id, 'sb-outer-n');
 });
+
+test('Local ceiling fade triggers only when player is underneath or occluded by upper_floor', () => {
+  const stage = getStageSpec('school_buildings');
+  const upperDeck = stage.obstacles.find((o) => o.kind === 'upper_floor')!;
+  assert.ok(upperDeck);
+
+  // Player standing under 2F deck with overhead camera -> should fade ceiling locally
+  assert.equal(
+    shouldFadeCeilingForView(
+      upperDeck.x,
+      5.5,
+      upperDeck.z + 6,
+      upperDeck.x,
+      0,
+      upperDeck.z,
+      upperDeck,
+    ),
+    true,
+  );
+
+  // Player standing on TOP of 2F deck -> must stay opaque
+  assert.equal(
+    shouldFadeCeilingForView(
+      upperDeck.x,
+      6.5,
+      upperDeck.z + 6,
+      upperDeck.x,
+      upperDeck.height,
+      upperDeck.z,
+      upperDeck,
+    ),
+    false,
+  );
+
+  // Player far away outdoors -> unobstructed
+  assert.equal(
+    shouldFadeCeilingForView(0, 4.5, 16, 0, 0, 10, upperDeck),
+    false,
+  );
+});
+
+test('Teams and team color palettes randomize every match while staying balanced', () => {
+  const humans: RosterMember[] = [
+    { id: 'h1', name: 'P1', team: 'orange', weapon: 'pen_shooter', ready: true, isHost: true, isCpu: false, joinedAt: 1 },
+    { id: 'h2', name: 'P2', team: 'orange', weapon: 'marker_roller', ready: true, isHost: false, isCpu: false, joinedAt: 2 },
+    { id: 'h3', name: 'P3', team: 'cyan', weapon: 'paint_charger', ready: true, isHost: false, isCpu: false, joinedAt: 3 },
+  ];
+
+  // Different RNG streams produce balanced rosters with mixed assignments
+  let seedA = 0.1;
+  const rA = randomizeTeamsForMatch(humans, 1, () => {
+    seedA = (seedA * 9301 + 49297) % 233280 / 233280;
+    return seedA;
+  });
+  let seedB = 0.85;
+  const rB = randomizeTeamsForMatch(humans, 1, () => {
+    seedB = (seedB * 7919 + 12345) % 104729 / 104729;
+    return seedB;
+  });
+
+  for (const r of [rA, rB]) {
+    assert.equal(r.length, 4);
+    const orangeCount = r.filter((m) => m.team === 'orange').length;
+    const cyanCount = r.filter((m) => m.team === 'cyan').length;
+    assert.equal(orangeCount, 2);
+    assert.equal(cyanCount, 2);
+  }
+
+  // Palette randomizer avoids repeating the previous palette ID and updates TEAM_COLORS
+  const nextPalette = pickRandomTeamPalette(DEFAULT_TEAM_PALETTE.id, () => 0.25);
+  assert.notEqual(nextPalette.id, DEFAULT_TEAM_PALETTE.id);
+  applyActiveTeamPalette(nextPalette);
+  assert.equal(TEAM_COLORS.orange.hex, nextPalette.orange.hex);
+  assert.equal(TEAM_COLORS.cyan.label, nextPalette.cyan.label);
+
+  // Restore default palette
+  applyActiveTeamPalette(DEFAULT_TEAM_PALETTE);
+});
+

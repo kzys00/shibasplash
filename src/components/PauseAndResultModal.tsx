@@ -59,6 +59,7 @@ export function ResultModal({ hud, isHost, onPlayAgain, onTitle }: ResultModalPr
   const draw = hud.winner === 'draw';
   const total = Math.max(0.1, hud.orangePct + hud.cyanPct);
   const targetOrangeRatio = (hud.orangePct / total) * 100;
+  const palette = hud.teamPalette;
   const [barRevealed, setBarRevealed] = useState(false);
 
   useEffect(() => {
@@ -78,7 +79,7 @@ export function ResultModal({ hud, isHost, onPlayAgain, onTitle }: ResultModalPr
         <div className="text-center mb-4">
           <div
             className="font-pop-display inline-block rounded-xl border-3 border-[#102033] px-5 py-1 text-sm font-black tracking-widest text-white mb-2"
-            style={{ backgroundColor: draw ? '#64748b' : won ? '#ff5a1f' : '#007799' }}
+            style={{ backgroundColor: draw ? '#64748b' : palette[hud.localTeam].hex }}
           >
             FINISH! · ジャッジ発表
           </div>
@@ -91,17 +92,27 @@ export function ResultModal({ hud, isHost, onPlayAgain, onTitle }: ResultModalPr
         {/* Animated Splatoon-style Judge Bar */}
         <div className="rounded-xl border-3 border-[#102033] bg-[#102033] p-2.5 mb-4">
           <div className="flex justify-between px-1 pb-1.5 text-sm font-black text-white tabular-nums">
-            <span className="text-[#ff8552]">ORANGE {hud.orangePct.toFixed(1)}%</span>
-            <span className="text-[#56d8f5]">{hud.cyanPct.toFixed(1)}% CYAN</span>
+            <span style={{ color: palette.orange.lightHex }}>
+              {palette.orange.shortLabel} {hud.orangePct.toFixed(1)}%
+            </span>
+            <span style={{ color: palette.cyan.lightHex }}>
+              {hud.cyanPct.toFixed(1)}% {palette.cyan.shortLabel}
+            </span>
           </div>
           <div className="flex h-6 overflow-hidden rounded-lg bg-[#24344d]">
             <div
               className="h-full transition-all duration-700 ease-out"
-              style={{ width: `${barRevealed ? targetOrangeRatio : 50}%`, backgroundColor: '#ff5a1f' }}
+              style={{
+                width: `${barRevealed ? targetOrangeRatio : 50}%`,
+                backgroundColor: palette.orange.hex,
+              }}
             />
             <div
               className="h-full transition-all duration-700 ease-out"
-              style={{ width: `${barRevealed ? 100 - targetOrangeRatio : 50}%`, backgroundColor: '#00b4d8' }}
+              style={{
+                width: `${barRevealed ? 100 - targetOrangeRatio : 50}%`,
+                backgroundColor: palette.cyan.hex,
+              }}
             />
           </div>
         </div>
@@ -113,15 +124,14 @@ export function ResultModal({ hud, isHost, onPlayAgain, onTitle }: ResultModalPr
               key={row.id}
               className="flex items-center justify-between rounded-xl border-2 border-[#102033] px-3.5 py-2 text-sm font-bold text-[#102033]"
               style={{
-                backgroundColor:
-                  row.team === 'orange' ? 'rgba(255, 90, 31, 0.14)' : 'rgba(0, 180, 216, 0.14)',
+                backgroundColor: palette[row.team].tintRgba,
               }}
             >
               <div className="flex flex-col">
                 <div className="flex items-center gap-2">
                   <span
                     className="h-3 w-3 rounded-sm border border-[#102033]"
-                    style={{ backgroundColor: row.team === 'orange' ? '#ff5a1f' : '#00b4d8' }}
+                    style={{ backgroundColor: palette[row.team].hex }}
                   />
                   <span className="font-black">{row.name}</span>
                 </div>

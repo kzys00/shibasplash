@@ -1,5 +1,22 @@
 export type TeamId = 'orange' | 'cyan';
 
+export interface TeamColorStyle {
+  hex: string;
+  lightHex: string;
+  num: number;
+  dark: string;
+  tintRgba: string;
+  label: string;
+  shortLabel: string;
+}
+
+export interface TeamPalette {
+  id: string;
+  name: string;
+  orange: TeamColorStyle;
+  cyan: TeamColorStyle;
+}
+
 export type GamePhase =
   | 'title'
   | 'weapon_select'
@@ -149,6 +166,7 @@ export interface InkProjectile {
   paintRadius: number;
   damage: number;
   life: number;
+  dripDist: number;
   active: boolean;
 }
 
@@ -234,6 +252,7 @@ export interface HudSnapshot {
   localAlive: boolean;
   localRespawnTimer: number;
   localTeam: TeamId;
+  teamPalette: TeamPalette;
   localSplats: number;
   localPaintedCells: number;
   waitingInPracticeZone: boolean;

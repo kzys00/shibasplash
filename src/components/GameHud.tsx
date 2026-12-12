@@ -65,6 +65,8 @@ export function GameHud({
 
   const totalTeam = Math.max(0.1, hud.orangePct + hud.cyanPct);
   const orangeRatio = (hud.orangePct / totalTeam) * 100;
+  const palette = hud.teamPalette;
+  const myTeamStyle = palette[hud.localTeam];
   const weaponSpec = getWeaponSpec(hud.localWeapon);
   const bombReady = hud.localInk >= BOMB_INK_COST && hud.localAlive;
   const specialReady = hud.localSpecial >= 100 && !hud.localSpecialActive && hud.localAlive;
@@ -106,7 +108,7 @@ export function GameHud({
             <div className="flex items-center gap-1.5 mb-1">
               <span
                 className="inline-block w-3 h-3 rounded-sm border border-white shrink-0"
-                style={{ backgroundColor: hud.localTeam === 'orange' ? '#ff5a1f' : '#00b4d8' }}
+                style={{ backgroundColor: myTeamStyle.hex }}
               />
               <span className="text-[11px] sm:text-xs font-black text-white tracking-wide whitespace-nowrap">
                 HP <span className="tabular-nums text-xs sm:text-sm">{hud.localHp}</span>
@@ -184,24 +186,24 @@ export function GameHud({
         {/* Turf % Bar + Stage Badge */}
         <div className="mx-auto w-[min(450px,92vw)] rounded-xl border-3 border-[#102033] bg-[#102033] p-1 shadow-[0_4px_0_#102033]">
           <div className="flex items-center justify-between px-2 pb-0.5 text-[11px] sm:text-xs font-black text-white tabular-nums">
-            <span className="text-[#ff8552]" data-testid="orange-pct">
-              ORANGE {hud.orangePct.toFixed(1)}%
+            <span style={{ color: palette.orange.lightHex }} data-testid="orange-pct">
+              {palette.orange.shortLabel} {hud.orangePct.toFixed(1)}%
             </span>
             <span className="hidden sm:inline text-[10px] font-bold text-white/75 truncate max-w-[170px]">
               {hud.stageName}
             </span>
-            <span className="text-[#56d8f5]" data-testid="cyan-pct">
-              {hud.cyanPct.toFixed(1)}% CYAN
+            <span style={{ color: palette.cyan.lightHex }} data-testid="cyan-pct">
+              {hud.cyanPct.toFixed(1)}% {palette.cyan.shortLabel}
             </span>
           </div>
           <div className="flex h-3 w-full overflow-hidden rounded-lg bg-[#24344d]">
             <div
               className="h-full transition-all duration-150"
-              style={{ width: `${orangeRatio}%`, backgroundColor: '#ff5a1f' }}
+              style={{ width: `${orangeRatio}%`, backgroundColor: palette.orange.hex }}
             />
             <div
               className="h-full transition-all duration-150"
-              style={{ width: `${100 - orangeRatio}%`, backgroundColor: '#00b4d8' }}
+              style={{ width: `${100 - orangeRatio}%`, backgroundColor: palette.cyan.hex }}
             />
           </div>
         </div>
@@ -271,11 +273,11 @@ export function GameHud({
                 className="rounded-lg border-2 border-[#102033] px-2 py-0.5 text-[11px] font-black text-white shadow-sm"
                 style={{ backgroundColor: 'rgba(16, 32, 51, 0.85)' }}
               >
-                <span style={{ color: item.attackerTeam === 'orange' ? '#ff8552' : '#56d8f5' }}>
+                <span style={{ color: palette[item.attackerTeam].lightHex }}>
                   {item.attackerName}
                 </span>
                 <span className="mx-1 text-white/75">→</span>
-                <span style={{ color: item.victimTeam === 'orange' ? '#ff8552' : '#56d8f5' }}>
+                <span style={{ color: palette[item.victimTeam].lightHex }}>
                   {item.victimName}
                 </span>
               </div>
@@ -294,7 +296,7 @@ export function GameHud({
               cy="18"
               r="10"
               fill="none"
-              stroke={hud.localTeam === 'orange' ? '#ff5a1f' : '#00b4d8'}
+              stroke={myTeamStyle.hex}
               strokeWidth="2"
             />
             <circle cx="18" cy="18" r="2.2" fill="#ffffff" stroke="#102033" strokeWidth="1.2" />
@@ -310,7 +312,7 @@ export function GameHud({
                 className="absolute bottom-0 left-0 right-0 transition-all duration-75"
                 style={{
                   height: `${Math.max(0, Math.min(100, hud.localInk))}%`,
-                  backgroundColor: hud.localTeam === 'orange' ? '#ff5a1f' : '#00b4d8',
+                  backgroundColor: myTeamStyle.hex,
                 }}
               />
             </div>
@@ -329,14 +331,14 @@ export function GameHud({
             <div
               className="rounded-2xl border-4 border-[#102033] px-7 sm:px-10 py-5 shadow-[0_10px_0_#102033]"
               style={{
-                backgroundColor: hud.localTeam === 'orange' ? '#ff5a1f' : '#00b4d8',
+                backgroundColor: myTeamStyle.hex,
               }}
             >
               <div className="inline-block rounded-lg border-2 border-[#102033] bg-white px-3 py-0.5 text-xs font-black text-[#102033] mb-2">
                 {hud.stageName}
               </div>
               <div className="font-pop-display text-2xl sm:text-4xl font-black text-white stroke-text-dark">
-                あなたは {hud.localTeam === 'orange' ? 'オレンジ' : 'シアン'}チーム！
+                あなたは {myTeamStyle.label}！
               </div>
               <div className="mt-2 flex items-center justify-center gap-2 text-sm sm:text-base font-black text-[#ffe066]">
                 <span>{hud.localName}</span>
@@ -413,7 +415,7 @@ export function GameHud({
                     <>
                       <span
                         className="font-black mr-1"
-                        style={{ color: msg.team === 'orange' ? '#d9480f' : '#007799' }}
+                        style={{ color: palette[msg.team === 'orange' ? 'orange' : 'cyan'].dark }}
                       >
                         {msg.senderName}:
                       </span>

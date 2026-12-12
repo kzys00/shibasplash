@@ -8,6 +8,7 @@ import { WaitingRoomOverlay } from './components/WaitingRoomOverlay';
 import { WeaponSelectScreen } from './components/WeaponSelectScreen';
 import { soundEngine } from './game/audio';
 import { PeerNetworkManager } from './game/network';
+import { DEFAULT_TEAM_PALETTE } from './game/rules';
 import { SceneController } from './game/SceneController';
 import type {
   ChatMessage,
@@ -18,6 +19,7 @@ import type {
   RosterMember,
   RoomMode,
   StageId,
+  TeamPalette,
   WeaponId,
 } from './game/types';
 
@@ -43,6 +45,7 @@ const INITIAL_HUD: HudSnapshot = {
   localAlive: true,
   localRespawnTimer: 0,
   localTeam: 'orange',
+  teamPalette: DEFAULT_TEAM_PALETTE,
   localSplats: 0,
   localPaintedCells: 0,
   waitingInPracticeZone: false,
@@ -76,6 +79,7 @@ export default function App() {
     config: MatchConfig;
     lobbyStage: LobbyStage;
     inMatch: boolean;
+    teamPalette: TeamPalette;
   }>({
     connected: false,
     isHost: false,
@@ -86,6 +90,7 @@ export default function App() {
     config: { stageId: 'chuo_courtyard', durationSec: 90, cpuCount: 2, mode: 'private' },
     lobbyStage: 'weapon_select',
     inMatch: false,
+    teamPalette: DEFAULT_TEAM_PALETTE,
   });
   const [statusText, setStatusText] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -136,7 +141,7 @@ export default function App() {
       onChat: (msg) => {
         setChatMessages((prev) => [...prev.slice(-39), msg]);
       },
-      onMatchStart: (cfg, roster, timeRem, turfSnap) => {
+      onMatchStart: (cfg, roster, timeRem, turfSnap, palette) => {
         setConnectModalOpen(false);
         setChatMessages(net.chatHistory.slice(-20));
         const skipCd = skipNextCountdownRef.current;
@@ -149,6 +154,7 @@ export default function App() {
           timeRem,
           turfSnap,
           skipCd,
+          palette,
         );
       },
       onError: (msg) => {
@@ -315,6 +321,7 @@ export default function App() {
           localPeerId={lobbyState.localPeerId}
           localWeapon={selectedWeapon}
           localTeam={localTeam}
+          teamPalette={lobbyState.teamPalette}
           roster={lobbyState.roster}
           statusText={statusText}
           onSelectWeapon={handleSelectWeapon}
@@ -329,6 +336,7 @@ export default function App() {
           roomCode={lobbyState.roomCode}
           config={lobbyState.config}
           roster={lobbyState.roster}
+          teamPalette={lobbyState.teamPalette}
           chatMessages={chatMessages}
           onUpdateConfig={handleUpdateConfig}
           onStartMatch={handleStartMatch}

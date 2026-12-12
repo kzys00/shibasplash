@@ -7,7 +7,9 @@ import type {
   PlayerState,
   RosterMember,
   StageSpec,
+  TeamColorStyle,
   TeamId,
+  TeamPalette,
   TurfStats,
   WeaponId,
 } from './types';
@@ -20,10 +22,10 @@ export const BASE_RUN_SPEED = 11.2;
 export const SWIM_SPEED_OWN_INK = 17.5;
 export const ENEMY_INK_SPEED_MULT = 0.55;
 export const ENEMY_INK_DPS = 18;
-export const INK_REGEN_PASSIVE = 8.5;
-export const INK_REGEN_SWIM_OWN = 50.0;
+export const INK_REGEN_PASSIVE = 12.5;
+export const INK_REGEN_SWIM_OWN = 62.0;
 export const HP_REGEN_SWIM_OWN = 32.0;
-export const BOMB_INK_COST = 50;
+export const BOMB_INK_COST = 38;
 export const JUMP_VELOCITY = 11.2;
 export const PLAYER_GRAVITY = 22.0;
 
@@ -31,20 +33,210 @@ export const QUICKPLAY_ROOM_PREFIX = 'shibakashiwa-splash-qp-';
 export const PRIVATE_ROOM_PREFIX = 'shibakashiwa-splash-rm-';
 export const MAX_ROOM_PLAYERS = 4;
 
-export const TEAM_COLORS: Record<TeamId, { hex: string; num: number; dark: string; label: string }> = {
-  orange: {
-    hex: '#ff5a1f',
-    num: 0xff5a1f,
-    dark: '#b83206',
-    label: 'オレンジチーム',
+export const TEAM_COLOR_PALETTES: TeamPalette[] = [
+  {
+    id: 'orange_cyan',
+    name: 'オレンジ × シアン',
+    orange: {
+      hex: '#ff5a1f',
+      lightHex: '#ff966b',
+      num: 0xff5a1f,
+      dark: '#b83206',
+      tintRgba: 'rgba(255, 90, 31, 0.14)',
+      label: 'オレンジチーム',
+      shortLabel: 'オレンジ',
+    },
+    cyan: {
+      hex: '#00b4d8',
+      lightHex: '#6be3ff',
+      num: 0x00b4d8,
+      dark: '#007799',
+      tintRgba: 'rgba(0, 180, 216, 0.14)',
+      label: 'シアンチーム',
+      shortLabel: 'シアン',
+    },
   },
-  cyan: {
-    hex: '#00b4d8',
-    num: 0x00b4d8,
-    dark: '#007799',
-    label: 'シアンチーム',
+  {
+    id: 'pink_lime',
+    name: 'ピンク × ライム',
+    orange: {
+      hex: '#ff2e93',
+      lightHex: '#ff7ec0',
+      num: 0xff2e93,
+      dark: '#a8145d',
+      tintRgba: 'rgba(255, 46, 147, 0.14)',
+      label: 'ネオンピンクチーム',
+      shortLabel: 'ピンク',
+    },
+    cyan: {
+      hex: '#64df19',
+      lightHex: '#a5f76e',
+      num: 0x64df19,
+      dark: '#388a07',
+      tintRgba: 'rgba(100, 223, 25, 0.16)',
+      label: 'ライムグリーンチーム',
+      shortLabel: 'ライム',
+    },
   },
+  {
+    id: 'yellow_purple',
+    name: 'イエロー × パープル',
+    orange: {
+      hex: '#ffb703',
+      lightHex: '#ffe066',
+      num: 0xffb703,
+      dark: '#b07800',
+      tintRgba: 'rgba(255, 183, 3, 0.17)',
+      label: 'サンイエローチーム',
+      shortLabel: 'イエロー',
+    },
+    cyan: {
+      hex: '#8338ec',
+      lightHex: '#b988ff',
+      num: 0x8338ec,
+      dark: '#5719b3',
+      tintRgba: 'rgba(131, 56, 236, 0.14)',
+      label: 'グレープパープルチーム',
+      shortLabel: 'パープル',
+    },
+  },
+  {
+    id: 'blue_coral',
+    name: 'ブルー × レッド',
+    orange: {
+      hex: '#2563eb',
+      lightHex: '#7da8ff',
+      num: 0x2563eb,
+      dark: '#1843a8',
+      tintRgba: 'rgba(37, 99, 235, 0.14)',
+      label: 'コバルトブルーチーム',
+      shortLabel: 'ブルー',
+    },
+    cyan: {
+      hex: '#ff4757',
+      lightHex: '#ff8a96',
+      num: 0xff4757,
+      dark: '#b51d2b',
+      tintRgba: 'rgba(255, 71, 87, 0.14)',
+      label: 'チェリーレッドチーム',
+      shortLabel: 'レッド',
+    },
+  },
+  {
+    id: 'mint_magenta',
+    name: 'ミント × マゼンタ',
+    orange: {
+      hex: '#06d6a0',
+      lightHex: '#6df5cf',
+      num: 0x06d6a0,
+      dark: '#038c68',
+      tintRgba: 'rgba(6, 214, 160, 0.15)',
+      label: 'ミントエメラルドチーム',
+      shortLabel: 'ミント',
+    },
+    cyan: {
+      hex: '#d90479',
+      lightHex: '#ff66ba',
+      num: 0xd90479,
+      dark: '#940051',
+      tintRgba: 'rgba(217, 4, 121, 0.14)',
+      label: 'マゼンタチーム',
+      shortLabel: 'マゼンタ',
+    },
+  },
+  {
+    id: 'violet_gold',
+    name: 'バイオレット × ゴールド',
+    orange: {
+      hex: '#6d28d9',
+      lightHex: '#ab82ff',
+      num: 0x6d28d9,
+      dark: '#48149e',
+      tintRgba: 'rgba(109, 40, 217, 0.14)',
+      label: 'バイオレットチーム',
+      shortLabel: 'バイオレット',
+    },
+    cyan: {
+      hex: '#f59e0b',
+      lightHex: '#fcd34d',
+      num: 0xf59e0b,
+      dark: '#a86700',
+      tintRgba: 'rgba(245, 158, 11, 0.16)',
+      label: 'ゴールデンチーム',
+      shortLabel: 'ゴールド',
+    },
+  },
+  {
+    id: 'sky_berry',
+    name: 'スカイ × ベリー',
+    orange: {
+      hex: '#0ea5e9',
+      lightHex: '#7dd3fc',
+      num: 0x0ea5e9,
+      dark: '#0369a1',
+      tintRgba: 'rgba(14, 165, 233, 0.14)',
+      label: 'スカイブルーチーム',
+      shortLabel: 'スカイ',
+    },
+    cyan: {
+      hex: '#f43f5e',
+      lightHex: '#fda4af',
+      num: 0xf43f5e,
+      dark: '#be123c',
+      tintRgba: 'rgba(244, 63, 94, 0.14)',
+      label: 'ベリーピンクチーム',
+      shortLabel: 'ベリー',
+    },
+  },
+];
+
+export const DEFAULT_TEAM_PALETTE: TeamPalette = TEAM_COLOR_PALETTES[0];
+
+let activeTeamPalette: TeamPalette = {
+  id: DEFAULT_TEAM_PALETTE.id,
+  name: DEFAULT_TEAM_PALETTE.name,
+  orange: { ...DEFAULT_TEAM_PALETTE.orange },
+  cyan: { ...DEFAULT_TEAM_PALETTE.cyan },
 };
+
+export const TEAM_COLORS: Record<TeamId, TeamColorStyle> = {
+  orange: { ...DEFAULT_TEAM_PALETTE.orange },
+  cyan: { ...DEFAULT_TEAM_PALETTE.cyan },
+};
+
+export function getActiveTeamPalette(): TeamPalette {
+  return activeTeamPalette;
+}
+
+export function applyActiveTeamPalette(palette: TeamPalette): TeamPalette {
+  activeTeamPalette = {
+    id: palette.id,
+    name: palette.name,
+    orange: { ...palette.orange },
+    cyan: { ...palette.cyan },
+  };
+  TEAM_COLORS.orange = { ...palette.orange };
+  TEAM_COLORS.cyan = { ...palette.cyan };
+  return activeTeamPalette;
+}
+
+export function pickRandomTeamPalette(
+  excludeId?: string,
+  rng: () => number = Math.random,
+): TeamPalette {
+  const pool = excludeId
+    ? TEAM_COLOR_PALETTES.filter((p) => p.id !== excludeId)
+    : TEAM_COLOR_PALETTES;
+  const candidates = pool.length > 0 ? pool : TEAM_COLOR_PALETTES;
+  const chosen = candidates[Math.floor(rng() * candidates.length)] ?? DEFAULT_TEAM_PALETTE;
+  const swapSides = rng() < 0.5;
+  return {
+    id: chosen.id,
+    name: chosen.name,
+    orange: { ...(swapSides ? chosen.cyan : chosen.orange) },
+    cyan: { ...(swapSides ? chosen.orange : chosen.cyan) },
+  };
+}
 
 export function getTeamSpawnPoint(
   stage: StageSpec,
@@ -620,6 +812,61 @@ export function buildCpuMembers(
   return cpus;
 }
 
+/**
+ * Randomly shuffles all human players into balanced teams and assigns balanced CPUs
+ * with randomized weapon selections so every match mixes teammates and opponents.
+ */
+export function randomizeTeamsForMatch(
+  roster: RosterMember[],
+  requestedCpuCount: number,
+  rng: () => number = Math.random,
+): RosterMember[] {
+  const humans = roster.filter((m) => !m.isCpu).map((m) => ({ ...m }));
+  for (let i = humans.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [humans[i], humans[j]] = [humans[j], humans[i]];
+  }
+
+  const firstTeam: TeamId = rng() < 0.5 ? 'orange' : 'cyan';
+  const secondTeam: TeamId = firstTeam === 'orange' ? 'cyan' : 'orange';
+  const shuffledHumans = humans.map((m, idx) => ({
+    ...m,
+    team: idx % 2 === 0 ? firstTeam : secondTeam,
+  }));
+
+  const clamped = Math.max(0, Math.min(5, requestedCpuCount));
+  const combined: RosterMember[] = [...shuffledHumans];
+  const cpus: RosterMember[] = [];
+  const cpuNames = ['カイ (CPU)', 'ミオ (CPU)', 'レン (CPU)', 'サクラ (CPU)', 'ハル (CPU)'];
+  const cpuWeapons: WeaponId[] = [
+    'pen_shooter',
+    'marker_roller',
+    'paint_charger',
+    'glue_slosher',
+    'stamp_dualies',
+  ];
+  const nameOffset = Math.floor(rng() * cpuNames.length);
+  const weaponOffset = Math.floor(rng() * cpuWeapons.length);
+
+  for (let i = 0; i < clamped; i++) {
+    const team = assignBalancedTeam(combined);
+    const cpu: RosterMember = {
+      id: `cpu-${i + 1}`,
+      name: cpuNames[(i + nameOffset) % cpuNames.length],
+      team,
+      weapon: cpuWeapons[(i + weaponOffset) % cpuWeapons.length],
+      ready: true,
+      isHost: false,
+      isCpu: true,
+      joinedAt: 900000 + i,
+    };
+    combined.push(cpu);
+    cpus.push(cpu);
+  }
+
+  return [...shuffledHumans, ...cpus];
+}
+
 export function areAllHumansReady(members: RosterMember[]): boolean {
   const humans = members.filter((m) => !m.isCpu);
   return humans.length > 0 && humans.every((m) => m.ready);
@@ -780,3 +1027,63 @@ export function decideCpuAction(
     jump: stuck || Math.sin(timeElapsed * 3.1 + cpu.joinedAt) > 0.96,
   };
 }
+
+/**
+ * Determines whether an elevated ceiling/deck (upper_floor) blocks or hides the
+ * local player from their own camera view, so only that player's screen fades it out.
+ */
+export function shouldFadeCeilingForView(
+  camX: number,
+  camY: number,
+  camZ: number,
+  playerX: number,
+  playerY: number,
+  playerZ: number,
+  obs: ArenaObstacle,
+): boolean {
+  if (obs.kind !== 'upper_floor') return false;
+  const deckBottomY = obs.baseY ?? Math.max(0, obs.height - 0.35);
+  // Player is standing on top of or above this deck: keep it solid under their feet
+  if (playerY >= deckBottomY - 0.25) return false;
+
+  const halfW = obs.width * 0.5 + 1.05;
+  const halfD = obs.depth * 0.5 + 1.05;
+  const underDeckFootprint =
+    Math.abs(playerX - obs.x) <= halfW && Math.abs(playerZ - obs.z) <= halfD;
+  if (underDeckFootprint && camY >= deckBottomY - 0.85) {
+    return true;
+  }
+
+  // Segment-vs-AABB intersection from camera to player's upper torso/head
+  const targetX = playerX;
+  const targetY = playerY + 1.25;
+  const targetZ = playerZ;
+  const minX = obs.x - obs.width * 0.5 - 0.4;
+  const maxX = obs.x + obs.width * 0.5 + 0.4;
+  const minY = deckBottomY - 0.2;
+  const maxY = obs.height + 0.2;
+  const minZ = obs.z - obs.depth * 0.5 - 0.4;
+  const maxZ = obs.z + obs.depth * 0.5 + 0.4;
+
+  let tMin = 0;
+  let tMax = 1;
+  const axes: Array<[number, number, number, number]> = [
+    [camX, targetX - camX, minX, maxX],
+    [camY, targetY - camY, minY, maxY],
+    [camZ, targetZ - camZ, minZ, maxZ],
+  ];
+  for (const [origin, delta, bMin, bMax] of axes) {
+    if (Math.abs(delta) < 1e-6) {
+      if (origin < bMin || origin > bMax) return false;
+    } else {
+      let t1 = (bMin - origin) / delta;
+      let t2 = (bMax - origin) / delta;
+      if (t1 > t2) [t1, t2] = [t2, t1];
+      tMin = Math.max(tMin, t1);
+      tMax = Math.min(tMax, t2);
+      if (tMin > tMax) return false;
+    }
+  }
+  return tMax >= tMin && tMax >= 0 && tMin <= 1;
+}
+
