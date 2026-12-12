@@ -354,11 +354,12 @@ interface MatSpec {
 }
 
 function createStageMaterial(simpleRendering: boolean, spec: MatSpec): THREE.Material {
+  const transparent = spec.transparent ?? false;
   if (simpleRendering) {
     return new THREE.MeshLambertMaterial({
       color: spec.color,
-      map: spec.map,
-      transparent: spec.transparent,
+      ...(spec.map ? { map: spec.map } : {}),
+      transparent,
       opacity: spec.opacity ?? 1,
       depthWrite: spec.depthWrite ?? true,
       side: spec.side ?? THREE.FrontSide,
@@ -366,10 +367,10 @@ function createStageMaterial(simpleRendering: boolean, spec: MatSpec): THREE.Mat
   }
   return new THREE.MeshStandardMaterial({
     color: spec.color,
-    map: spec.map,
+    ...(spec.map ? { map: spec.map } : {}),
     roughness: spec.roughness ?? 0.7,
     metalness: spec.metalness ?? 0.04,
-    transparent: spec.transparent,
+    transparent,
     opacity: spec.opacity ?? 1,
     depthWrite: spec.depthWrite ?? true,
     side: spec.side ?? THREE.FrontSide,
