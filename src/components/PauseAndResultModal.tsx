@@ -34,7 +34,7 @@ export function PauseModal({ onResume, onRestart, onOpenControls, onTitle }: Pau
             onClick={onOpenControls}
             className="w-full cursor-pointer rounded-xl border-3 border-[#102033] bg-[#00b4d8] px-4 py-3 text-base font-black text-white shadow-[0_4px_0_#102033]"
           >
-            操作設定（キー変更）
+            操作・描画軽量化設定
           </button>
           <button
             type="button"

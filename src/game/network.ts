@@ -7,11 +7,18 @@ import {
   applyActiveTeamPalette,
   assignBalancedTeam,
   buildCpuMembers,
+  decodeTurfRle,
+  encodeTurfRle,
   generateRoomCode,
   normalizeRoomCode,
   pickRandomTeamPalette,
   randomizeTeamsForMatch,
   selectNextHost,
+  selectQuickPlayAction,
+  type CompactPaintTuple,
+  type CompactPlayerTuple,
+  type CompactShootTuple,
+  type QuickPlaySlotProbe,
 } from './rules';
 import type {
   ChatMessage,
@@ -54,6 +61,10 @@ export type NetPacket =
       teamPalette?: TeamPalette;
       turfCells?: number[];
       upperTurfCells?: number[];
+      turfRle?: number[];
+      upperTurfRle?: number[];
+      turfLen?: number;
+      upperTurfLen?: number;
       chatHistory: ChatMessage[];
     }
   | {
@@ -106,6 +117,10 @@ export type NetPacket =
       paintedCells: number;
     }
   | {
+      type: 'players_batch';
+      states: CompactPlayerTuple[];
+    }
+  | {
       type: 'shoot_event';
       id: string;
       team: TeamId;
@@ -119,6 +134,10 @@ export type NetPacket =
       damage: number;
       gravity: number;
       life: number;
+    }
+  | {
+      type: 'shoot_batch';
+      shots: CompactShootTuple[];
     }
   | {
       type: 'bomb_event';
@@ -151,6 +170,10 @@ export type NetPacket =
       team: TeamId;
     }
   | {
+      type: 'paint_batch';
+      splats: CompactPaintTuple[];
+    }
+  | {
       type: 'damage_event';
       targetId: string;
       attackerId: string;
@@ -162,8 +185,12 @@ export type NetPacket =
     }
   | {
       type: 'turf_sync';
-      cells: number[];
+      cells?: number[];
       upperCells?: number[];
+      turfRle?: number[];
+      upperTurfRle?: number[];
+      turfLen?: number;
+      upperTurfLen?: number;
     }
   | {
       type: 'chat';
@@ -433,45 +460,100 @@ export class PeerNetworkManager {
       return;
     }
 
-    for (let slot = 0; slot < maxSlots; slot++) {
+    const slotIndices = Array.from({ length: maxSlots }, (_, i) => i);
+    const probes: QuickPlaySlotProbe[] = await Promise.all(
+      slotIndices.map(async (slot) => {
+        const candidateHostId = `${QUICKPLAY_ROOM_PREFIX}${slot}`;
+        const res = await this.probeHostSlot(probePeer!, candidateHostId);
+        return {
+          slot,
+          status: res.status,
+          humanCount: res.humanCount,
+          maxPlayers: res.maxPlayers,
+        };
+      }),
+    );
+
+    if (this.destroyed) {
+      probePeer.destroy();
+      return;
+    }
+
+    const MAX_ATTEMPTS = maxSlots * 2;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       if (this.destroyed) {
-        probePeer.destroy();
+        probePeer?.destroy();
         return;
       }
-      const candidateHostId = `${QUICKPLAY_ROOM_PREFIX}${slot}`;
-      this.callbacks.onStatus(`ルーム #${slot + 1} を確認中...`);
 
-      const probeResult = await this.probeHostSlot(probePeer, candidateHostId);
-      if (probeResult.status === 'open') {
-        this.peer = probePeer;
-        this.localPeerId = probePeer.id;
-        this.setupPeerLifecycle(probePeer);
-        try {
-          const conn = probePeer.connect(candidateHostId, { reliable: true });
-          await this.attachToHostConnection(conn, candidateHostId, `QP-${slot + 1}`, 'quickplay');
-          return;
-        } catch {
-          continue;
-        }
+      const decision = selectQuickPlayAction(probes);
+      if (decision.action === 'all_full') {
+        break;
       }
 
-      if (probeResult.status === 'unavailable') {
-        probePeer.destroy();
-        try {
-          await this.initPeerAsHost(candidateHostId, `QP-${slot + 1}`, 'quickplay');
-          return;
-        } catch {
+      const slot = decision.slot;
+      const candidateHostId = `${QUICKPLAY_ROOM_PREFIX}${slot}`;
+
+      if (decision.action === 'join') {
+        if (!probePeer) {
           try {
             probePeer = await this.openClientPeer();
           } catch {
             break;
           }
         }
+        this.callbacks.onStatus(`ルーム #${slot + 1} に参加中...`);
+        try {
+          const conn = probePeer.connect(candidateHostId, { reliable: true });
+          await this.attachToHostConnection(conn, candidateHostId, `QP-${slot + 1}`, 'quickplay');
+          return;
+        } catch (err) {
+          this.hostConn = null;
+          const msg = err instanceof Error ? err.message : '';
+          const entry = probes.find((p) => p.slot === slot);
+          if (entry) {
+            entry.status = msg.includes('満員') ? 'full' : 'unavailable';
+          }
+          continue;
+        }
+      }
+
+      // Only create a new room when NO open rooms exist (all existing rooms reached MAX_ROOM_PLAYERS or none exist)
+      if (decision.action === 'create') {
+        probePeer?.destroy();
+        probePeer = null;
+        this.peer = null;
+        this.callbacks.onStatus(`新しいルーム #${slot + 1} を作成中...`);
+        try {
+          await this.initPeerAsHost(candidateHostId, `QP-${slot + 1}`, 'quickplay');
+          return;
+        } catch (err) {
+          const errType = (err as { type?: string } | null)?.type;
+          try {
+            probePeer = await this.openClientPeer();
+          } catch {
+            break;
+          }
+          if (errType === 'unavailable-id') {
+            await new Promise((r) => window.setTimeout(r, 200));
+            const recheck = await this.probeHostSlot(probePeer, candidateHostId);
+            const entry = probes.find((p) => p.slot === slot);
+            if (entry) {
+              entry.status = recheck.status;
+              entry.humanCount = recheck.humanCount;
+              entry.maxPlayers = recheck.maxPlayers;
+            }
+          } else {
+            const entry = probes.find((p) => p.slot === slot);
+            if (entry) entry.status = 'full';
+          }
+        }
       }
     }
 
     probePeer?.destroy();
-    this.callbacks.onError('満員または接続できないため、新しいルームを作成できませんでした。');
+    this.peer = null;
+    this.callbacks.onError('現在すべてのルームが満員または接続できない状態です。');
   }
 
   private openClientPeer(): Promise<Peer> {
@@ -499,48 +581,56 @@ export class PeerNetworkManager {
   private probeHostSlot(
     peer: Peer,
     hostId: string,
-  ): Promise<{ status: 'open' | 'full' | 'unavailable' }> {
+  ): Promise<{ status: 'open' | 'full' | 'unavailable'; humanCount?: number; maxPlayers?: number }> {
     return new Promise((resolve) => {
       let settled = false;
-      const done = (status: 'open' | 'full' | 'unavailable') => {
+      let conn: DataConnection | null = null;
+      const done = (
+        status: 'open' | 'full' | 'unavailable',
+        humanCount?: number,
+        maxPlayers?: number,
+      ) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(timer);
-        resolve({ status });
+        peer.off('error', onPeerError);
+        try {
+          conn?.close();
+        } catch {
+          // ignore probe close errors
+        }
+        resolve({ status, humanCount, maxPlayers });
       };
 
-      const timer = window.setTimeout(() => done('unavailable'), 1700);
-      const conn = peer.connect(hostId, { reliable: true });
+      const timer = window.setTimeout(() => done('unavailable'), 1800);
+      conn = peer.connect(hostId, { reliable: true });
 
-      const onPeerError = (err: { type?: string }) => {
+      const onPeerError = (err: { type?: string; message?: string }) => {
         if (err?.type === 'peer-unavailable') {
-          peer.off('error', onPeerError);
-          done('unavailable');
+          if (!err.message || err.message.includes(hostId)) {
+            done('unavailable');
+          }
         }
       };
       peer.on('error', onPeerError);
 
       conn.on('open', () => {
-        conn.send({ type: 'probe' } satisfies NetPacket);
+        conn?.send({ type: 'probe' } satisfies NetPacket);
       });
       conn.on('data', (raw) => {
         const pkt = raw as NetPacket;
         if (pkt.type === 'probe_reply') {
-          peer.off('error', onPeerError);
-          conn.close();
           if (pkt.humanCount < pkt.maxPlayers) {
-            done('open');
+            done('open', pkt.humanCount, pkt.maxPlayers);
           } else {
-            done('full');
+            done('full', pkt.humanCount, pkt.maxPlayers);
           }
         }
       });
       conn.on('error', () => {
-        peer.off('error', onPeerError);
         done('unavailable');
       });
       conn.on('close', () => {
-        peer.off('error', onPeerError);
         done('unavailable');
       });
     });
@@ -667,12 +757,19 @@ export class PeerNetworkManager {
           this.emitLobby();
           this.callbacks.onStatus('接続完了');
           if (pkt.inMatch) {
-            const snap = pkt.turfCells
-              ? {
-                  cells: new Uint8Array(pkt.turfCells),
-                  upperCells: pkt.upperTurfCells ? new Uint8Array(pkt.upperTurfCells) : undefined,
-                }
-              : undefined;
+            const cells =
+              pkt.turfRle && pkt.turfLen
+                ? decodeTurfRle(pkt.turfRle, pkt.turfLen)
+                : pkt.turfCells
+                  ? new Uint8Array(pkt.turfCells)
+                  : undefined;
+            const upperCells =
+              pkt.upperTurfRle && pkt.upperTurfLen
+                ? decodeTurfRle(pkt.upperTurfRle, pkt.upperTurfLen)
+                : pkt.upperTurfCells
+                  ? new Uint8Array(pkt.upperTurfCells)
+                  : undefined;
+            const snap = cells ? { cells, upperCells } : undefined;
             this.callbacks.onMatchStart(pkt.config, pkt.roster, pkt.timeRemaining, snap, this.teamPalette);
           }
           resolve();
@@ -754,10 +851,15 @@ export class PeerNetworkManager {
           inMatch: this.inMatch,
           timeRemaining: this.timeRemaining,
           teamPalette: this.teamPalette,
-          turfCells: turfSnap ? Array.from(turfSnap.cells) : undefined,
-          upperTurfCells:
+          turfRle: turfSnap ? encodeTurfRle(turfSnap.cells) : undefined,
+          turfLen: turfSnap ? turfSnap.cells.length : undefined,
+          upperTurfRle:
             turfSnap?.upperCells && turfSnap.upperCells.length > 0
-              ? Array.from(turfSnap.upperCells)
+              ? encodeTurfRle(turfSnap.upperCells)
+              : undefined,
+          upperTurfLen:
+            turfSnap?.upperCells && turfSnap.upperCells.length > 0
+              ? turfSnap.upperCells.length
               : undefined,
           chatHistory: this.chatHistory.slice(-20),
         } satisfies NetPacket);
@@ -828,15 +930,26 @@ export class PeerNetworkManager {
 
     if (
       pkt.type === 'player_state' ||
+      pkt.type === 'players_batch' ||
       pkt.type === 'shoot_event' ||
+      pkt.type === 'shoot_batch' ||
+      pkt.type === 'paint_event' ||
+      pkt.type === 'paint_batch'
+    ) {
+      this.callbacks.onPacket(pkt, fromPeerId);
+      const isVolatile = pkt.type === 'player_state' || pkt.type === 'players_batch';
+      this.broadcast(pkt, fromPeerId, isVolatile);
+      return;
+    }
+
+    if (
       pkt.type === 'bomb_event' ||
       pkt.type === 'special_event' ||
       pkt.type === 'nice_event' ||
-      pkt.type === 'paint_event' ||
       pkt.type === 'damage_event'
     ) {
       this.callbacks.onPacket(pkt, fromPeerId);
-      this.broadcast(pkt, fromPeerId);
+      this.broadcast(pkt, fromPeerId, false);
       return;
     }
   }
@@ -1001,11 +1114,11 @@ export class PeerNetworkManager {
     this.callbacks.onMatchStart(this.config, this.roster, this.timeRemaining, undefined, this.teamPalette);
   }
 
-  sendPacket(pkt: NetPacket): void {
+  sendPacket(pkt: NetPacket, volatile = false): void {
     if (this.mode === 'solo') return;
     if (this.isHost) {
-      this.broadcast(pkt);
-    } else if (this.hostConn && this.hostConn.open) {
+      this.broadcast(pkt, undefined, volatile);
+    } else if (this.hostConn && this.hostConn.open && this.canSendOnConn(this.hostConn, volatile)) {
       this.hostConn.send(pkt);
     }
   }
@@ -1055,10 +1168,18 @@ export class PeerNetworkManager {
     });
   }
 
-  private broadcast(pkt: NetPacket, excludePeerId?: string): void {
+  private canSendOnConn(conn: DataConnection, volatile: boolean): boolean {
+    if (!conn.open) return false;
+    if (!volatile) return true;
+    const connMeta = conn as unknown as { dataChannel?: RTCDataChannel; bufferSize?: number };
+    const buffered = connMeta.dataChannel?.bufferedAmount ?? connMeta.bufferSize ?? 0;
+    return buffered < 32768;
+  }
+
+  private broadcast(pkt: NetPacket, excludePeerId?: string, volatile = false): void {
     for (const [id, conn] of this.connections.entries()) {
       if (id === excludePeerId) continue;
-      if (conn.open) {
+      if (this.canSendOnConn(conn, volatile)) {
         conn.send(pkt);
       }
     }

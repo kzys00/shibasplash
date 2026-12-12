@@ -6,6 +6,7 @@ import type {
   CpuLevel,
   CpuPersona,
   GamePhase,
+  GraphicsProfile,
   InputBinding,
   PlayerState,
   RosterMember,
@@ -100,6 +101,8 @@ export const DEFAULT_CONTROL_SETTINGS: ControlSettings = {
   special: 'KeyR',
   nice: 'KeyC',
   mouseSensitivity: 1.0,
+  simpleRendering: false,
+  disablePlayerAnimation: false,
 };
 
 export const KEY_PAINT_CONTROL_PRESET: ControlSettings = {
@@ -112,14 +115,44 @@ export const KEY_PAINT_CONTROL_PRESET: ControlSettings = {
   special: 'KeyR',
   nice: 'KeyC',
   mouseSensitivity: 1.0,
+  simpleRendering: false,
+  disablePlayerAnimation: false,
 };
 
-export function loadControlSettings(): ControlSettings {
+export function getGraphicsProfile(
+  settings: Pick<ControlSettings, 'simpleRendering' | 'disablePlayerAnimation'>,
+  isSoftwareGl = false,
+): GraphicsProfile {
+  const simple = Boolean(settings.simpleRendering || isSoftwareGl);
+  return {
+    simpleRendering: simple,
+    disablePlayerAnimation: Boolean(settings.disablePlayerAnimation),
+    pixelRatioCap: simple ? 1 : 1.5,
+    shadowsEnabled: !simple,
+    turfScale: simple ? 0.65 : 1.0,
+  };
+}
+
+export function applyGraphicsPreset(
+  current: ControlSettings,
+  preset: 'standard' | 'light',
+): ControlSettings {
+  if (preset === 'light') {
+    return {
+      ...current,
+      simpleRendering: true,
+      disablePlayerAnimation: true,
+    };
+  }
+  return {
+    ...current,
+    simpleRendering: false,
+    disablePlayerAnimation: false,
+  };
+}
+
+export function parseControlSettings(raw: string | null | undefined): ControlSettings {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return { ...DEFAULT_CONTROL_SETTINGS };
-    }
-    const raw = window.localStorage.getItem(CONTROLS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_CONTROL_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<ControlSettings>;
     return {
@@ -140,7 +173,20 @@ export function loadControlSettings(): ControlSettings {
         typeof parsed.mouseSensitivity === 'number' && Number.isFinite(parsed.mouseSensitivity)
           ? Math.max(0.4, Math.min(2.2, parsed.mouseSensitivity))
           : 1.0,
+      simpleRendering: Boolean(parsed.simpleRendering),
+      disablePlayerAnimation: Boolean(parsed.disablePlayerAnimation),
     };
+  } catch {
+    return { ...DEFAULT_CONTROL_SETTINGS };
+  }
+}
+
+export function loadControlSettings(): ControlSettings {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ...DEFAULT_CONTROL_SETTINGS };
+  }
+  try {
+    return parseControlSettings(window.localStorage.getItem(CONTROLS_STORAGE_KEY));
   } catch {
     return { ...DEFAULT_CONTROL_SETTINGS };
   }
@@ -663,6 +709,162 @@ export class TurfGrid {
       this.upperCells.set(upperData);
     }
   }
+
+  applySnapshotIfChanged(data: Uint8Array, upperData?: Uint8Array): boolean {
+    let changed = false;
+    if (data.length === this.cells.length) {
+      for (let i = 0; i < data.length; i++) {
+        if (this.cells[i] !== data[i]) {
+          this.cells.set(data);
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (upperData && upperData.length === this.upperCells.length) {
+      for (let i = 0; i < upperData.length; i++) {
+        if (this.upperCells[i] !== upperData[i]) {
+          this.upperCells.set(upperData);
+          changed = true;
+          break;
+        }
+      }
+    }
+    return changed;
+  }
+}
+
+export function roundNetFloat(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function encodeTurfRle(buf: Uint8Array): number[] {
+  if (buf.length === 0) return [];
+  const out: number[] = [];
+  let prev = buf[0];
+  let count = 1;
+  for (let i = 1; i < buf.length; i++) {
+    const val = buf[i];
+    if (val === prev) {
+      count++;
+    } else {
+      out.push(prev, count);
+      prev = val;
+      count = 1;
+    }
+  }
+  out.push(prev, count);
+  return out;
+}
+
+export function decodeTurfRle(rle: number[], targetLength: number): Uint8Array {
+  const out = new Uint8Array(targetLength);
+  let cursor = 0;
+  for (let i = 0; i + 1 < rle.length && cursor < targetLength; i += 2) {
+    const val = rle[i] & 0xff;
+    const count = Math.max(0, rle[i + 1] | 0);
+    const end = Math.min(targetLength, cursor + count);
+    out.fill(val, cursor, end);
+    cursor = end;
+  }
+  return out;
+}
+
+/**
+ * Compact tuple: [id, x, y, z, vx, vy, vz, yaw, pitch, hp, ink, weapon, flags(special:1,submerge:2,shoot:4,alive:8), splats, paintedCells]
+ */
+export type CompactPlayerTuple = [
+  string,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  WeaponId,
+  number,
+  number,
+  number,
+];
+
+/**
+ * Compact tuple: [ownerId, team(0=orange,1=cyan), x, y, z, vx, vy, vz, paintRadius, damage, gravity, life]
+ */
+export type CompactShootTuple = [
+  string,
+  0 | 1,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+/**
+ * Compact tuple: [x, y, z, radius, team(0=orange,1=cyan)]
+ */
+export type CompactPaintTuple = [number, number, number, number, 0 | 1];
+
+export function packPlayerTuple(p: PlayerState): CompactPlayerTuple {
+  const flags =
+    (p.specialActiveTimer > 0 ? 1 : 0) |
+    (p.submerging ? 2 : 0) |
+    (p.shooting ? 4 : 0) |
+    (p.alive ? 8 : 0);
+  return [
+    p.id,
+    roundNetFloat(p.x),
+    roundNetFloat(p.y),
+    roundNetFloat(p.z),
+    roundNetFloat(p.vx),
+    roundNetFloat(p.vy),
+    roundNetFloat(p.vz),
+    roundNetFloat(p.yaw),
+    roundNetFloat(p.pitch),
+    Math.round(p.hp),
+    Math.round(p.ink),
+    p.weapon,
+    flags,
+    p.splats,
+    p.paintedCells,
+  ];
+}
+
+export function coalescePaintTuple(
+  queue: CompactPaintTuple[],
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  team: TeamId,
+): void {
+  const teamCode: 0 | 1 = team === 'orange' ? 0 : 1;
+  const rx = roundNetFloat(x);
+  const ry = roundNetFloat(y);
+  const rz = roundNetFloat(z);
+  const rRad = roundNetFloat(radius);
+
+  for (let i = queue.length - 1; i >= Math.max(0, queue.length - 8); i--) {
+    const item = queue[i];
+    if (item[4] !== teamCode) continue;
+    if (Math.abs(item[1] - ry) > 0.7) continue;
+    const dx = item[0] - rx;
+    const dz = item[2] - rz;
+    if (dx * dx + dz * dz <= 0.45 * 0.45) {
+      item[3] = Math.max(item[3], rRad);
+      return;
+    }
+  }
+  queue.push([rx, ry, rz, rRad, teamCode]);
 }
 
 export function getSupportHeightAt(
@@ -1312,4 +1514,42 @@ export function shouldFadeCeilingForView(
   }
   return tMax >= tMin && tMax >= 0 && tMin <= 1;
 }
+
+export interface QuickPlaySlotProbe {
+  slot: number;
+  status: 'open' | 'full' | 'unavailable';
+  humanCount?: number;
+  maxPlayers?: number;
+}
+
+export type QuickPlayDecision =
+  | { action: 'join'; slot: number }
+  | { action: 'create'; slot: number }
+  | { action: 'all_full' };
+
+/**
+ * Quick Play matchmaking rule:
+ * Only create a new Quick Play room when all existing rooms have reached
+ * the participant limit (or no active rooms exist yet). Otherwise, join an open room.
+ */
+export function selectQuickPlayAction(probes: QuickPlaySlotProbe[]): QuickPlayDecision {
+  const openRooms = probes
+    .filter((p) => p.status === 'open')
+    .sort((a, b) => (b.humanCount ?? 0) - (a.humanCount ?? 0) || a.slot - b.slot);
+
+  if (openRooms.length > 0) {
+    return { action: 'join', slot: openRooms[0].slot };
+  }
+
+  const availableSlot = probes
+    .filter((p) => p.status === 'unavailable')
+    .sort((a, b) => a.slot - b.slot)[0];
+
+  if (availableSlot) {
+    return { action: 'create', slot: availableSlot.slot };
+  }
+
+  return { action: 'all_full' };
+}
+
 

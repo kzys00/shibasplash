@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Keyboard, Mouse, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import { Gauge, Keyboard, Mouse, RotateCcw, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import {
   DEFAULT_CONTROL_SETTINGS,
   KEY_PAINT_CONTROL_PRESET,
+  applyGraphicsPreset,
   formatInputBindingLabel,
 } from '../game/rules';
 import type { ControlSettings, InputBinding } from '../game/types';
@@ -92,7 +93,7 @@ export function ControlsModal({ settings, onChange, onClose }: ControlsModalProp
         <div className="flex items-center justify-between border-b-3 border-[#102033] bg-[#102033] px-5 py-3 text-white">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="w-5 h-5 text-[#ffb703]" />
-            <h2 className="font-pop-display text-lg font-black">操作設定（キー・クリック変更）</h2>
+            <h2 className="font-pop-display text-lg font-black">操作・描画軽量化設定</h2>
           </div>
           <button
             type="button"
@@ -114,7 +115,12 @@ export function ControlsModal({ settings, onChange, onClose }: ControlsModalProp
                 data-preset="default"
                 onClick={() => {
                   setListeningField(null);
-                  onChange({ ...DEFAULT_CONTROL_SETTINGS, mouseSensitivity: settings.mouseSensitivity });
+                  onChange({
+                    ...DEFAULT_CONTROL_SETTINGS,
+                    mouseSensitivity: settings.mouseSensitivity,
+                    simpleRendering: settings.simpleRendering,
+                    disablePlayerAnimation: settings.disablePlayerAnimation,
+                  });
                 }}
                 className={`flex cursor-pointer items-center gap-2 rounded-xl border-2 px-3 py-2 text-left transition-all ${
                   settings.shoot === 'MouseLeft'
@@ -136,7 +142,12 @@ export function ControlsModal({ settings, onChange, onClose }: ControlsModalProp
                 data-preset="keyboard"
                 onClick={() => {
                   setListeningField(null);
-                  onChange({ ...KEY_PAINT_CONTROL_PRESET, mouseSensitivity: settings.mouseSensitivity });
+                  onChange({
+                    ...KEY_PAINT_CONTROL_PRESET,
+                    mouseSensitivity: settings.mouseSensitivity,
+                    simpleRendering: settings.simpleRendering,
+                    disablePlayerAnimation: settings.disablePlayerAnimation,
+                  });
                 }}
                 className={`flex cursor-pointer items-center gap-2 rounded-xl border-2 px-3 py-2 text-left transition-all ${
                   settings.shoot !== 'MouseLeft' && settings.shootAlt !== 'MouseLeft'
@@ -223,6 +234,90 @@ export function ControlsModal({ settings, onChange, onClose }: ControlsModalProp
               }
               className="w-full accent-[#00b4d8] cursor-pointer"
             />
+          </div>
+
+          {/* Graphics & Lightweight Settings */}
+          <div
+            className="rounded-2xl border-2 border-[#102033]/25 bg-[#eef7fb] p-3.5 space-y-2.5"
+            data-testid="graphics-settings-section"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Gauge className="w-4 h-4 text-[#007799]" />
+                <span className="text-xs font-black text-[#102033]">
+                  描画の軽さ・軽量化設定
+                </span>
+              </div>
+              <span className="text-[10px] font-bold text-[#102033]/70">
+                形を残したまま動作を軽くできます
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-graphics-preset="standard"
+                onClick={() => onChange(applyGraphicsPreset(settings, 'standard'))}
+                className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-xs font-black transition-all ${
+                  !settings.simpleRendering && !settings.disablePlayerAnimation
+                    ? 'border-[#102033] bg-white shadow-[0_3px_0_#102033]'
+                    : 'border-[#102033]/25 bg-white/70 hover:border-[#102033]'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#ffb703]" />
+                <span>標準描画</span>
+              </button>
+
+              <button
+                type="button"
+                data-graphics-preset="light"
+                onClick={() => onChange(applyGraphicsPreset(settings, 'light'))}
+                className={`flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-xs font-black transition-all ${
+                  settings.simpleRendering && settings.disablePlayerAnimation
+                    ? 'border-[#102033] bg-[#d8f3dc] text-[#102033] shadow-[0_3px_0_#102033]'
+                    : 'border-[#102033]/25 bg-white/70 hover:border-[#102033]'
+                }`}
+              >
+                <Gauge className="w-3.5 h-3.5 text-emerald-600" />
+                <span>一括で最軽量にする</span>
+              </button>
+            </div>
+
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-2">
+              <div>
+                <div className="text-xs font-black text-[#102033]">
+                  描画をシンプルにする（影・質感・霧をオフ）
+                </div>
+                <div className="text-[10px] font-bold text-[#102033]/65">
+                  建物やキャラの形はそのまま、反射・影・解像度を軽くします
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                data-toggle-simple="true"
+                checked={settings.simpleRendering}
+                onChange={(e) => onChange({ ...settings, simpleRendering: e.target.checked })}
+                className="h-4 w-4 accent-[#00b4d8] cursor-pointer shrink-0"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-2">
+              <div>
+                <div className="text-xs font-black text-[#102033]">
+                  操作時のプレーヤーアニメーションをなくす
+                </div>
+                <div className="text-[10px] font-bold text-[#102033]/65">
+                  走り・ジャンプ・揺れの動きを止め、軽い表示にします
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                data-toggle-no-anim="true"
+                checked={settings.disablePlayerAnimation}
+                onChange={(e) => onChange({ ...settings, disablePlayerAnimation: e.target.checked })}
+                className="h-4 w-4 accent-[#00b4d8] cursor-pointer shrink-0"
+              />
+            </label>
           </div>
         </div>
 

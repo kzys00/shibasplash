@@ -22,19 +22,28 @@ import {
   applyMouseLookDelta,
   canDamagePlayersInPhase,
   canFireInWaitingRoom,
+  coalescePaintTuple,
   decideCpuAction,
+  decodeTurfRle,
   determineWinner,
+  encodeTurfRle,
   getActiveTeamPalette,
   getCpuPersonaForIndex,
+  getGraphicsProfile,
   getSupportHeightAt,
   getTeamSpawnPoint,
   isControlActionHeld,
   isPointBlockedByObstacle,
   loadControlSettings,
   matchesControlBinding,
+  packPlayerTuple,
+  roundNetFloat,
   shouldFadeCeilingForView,
   shouldRequestPointerLockOnMouseDown,
   stepPlayerState,
+  type CompactPaintTuple,
+  type CompactPlayerTuple,
+  type CompactShootTuple,
 } from './rules';
 import { WAITING_CLASSROOM_PRACTICE_X, WAITING_CLASSROOM_STAGE, getStageSpec } from './stages';
 import type {
@@ -91,6 +100,9 @@ export class SceneController {
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
+  private sunLight!: THREE.DirectionalLight;
+  private fog: THREE.FogExp2 | null = null;
+  private envMap: THREE.Texture | null = null;
   private campus!: BuiltCampusScene;
   private shadowTexture!: THREE.CanvasTexture;
   private isSoftwareGl = false;
@@ -98,9 +110,12 @@ export class SceneController {
   private currentStage: StageSpec = getStageSpec('chuo_courtyard');
   private isWaitingRoomMap = false;
   private showcase: FloatingWeaponShowcase | null = null;
+  private showcaseWeapon: WeaponId = 'pen_shooter';
+  private showcaseTeam: TeamId = 'orange';
   private turf = new TurfGrid(this.currentStage);
   private turfDirty = false;
   private upperTurfDirty = false;
+  private lastTurfUploadMs = 0;
 
   private players = new Map<string, PlayerState>();
   private rigs = new Map<string, CharacterVisualRig>();
@@ -159,8 +174,13 @@ export class SceneController {
   private disposed = false;
   private lastHudEmit = 0;
   private lastNetSync = 0;
+  private lastPaintFlush = 0;
   private lastTimerBroadcast = 0;
   private lastTurfBroadcast = 0;
+  private turfRevision = 0;
+  private lastBroadcastTurfRevision = -1;
+  private pendingPaintEvents: CompactPaintTuple[] = [];
+  private lastLocalNetSignature = '';
   private prevSubmerging = false;
 
   private camPosCurrent = new THREE.Vector3(14, 11.2, 8);
@@ -192,7 +212,88 @@ export class SceneController {
   }
 
   setControlSettings(next: ControlSettings): void {
+    const prevProfile = getGraphicsProfile(this.controls, this.isSoftwareGl);
     this.controls = next;
+    const nextProfile = getGraphicsProfile(next, this.isSoftwareGl);
+    if (!this.renderer) return;
+
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, nextProfile.pixelRatioCap));
+    this.renderer.shadowMap.enabled = nextProfile.shadowsEnabled;
+    if (this.sunLight) {
+      this.sunLight.castShadow = nextProfile.shadowsEnabled;
+    }
+    this.scene.fog = nextProfile.simpleRendering ? null : this.fog;
+    this.scene.environment = nextProfile.simpleRendering ? null : this.envMap;
+
+    if (prevProfile.simpleRendering !== nextProfile.simpleRendering) {
+      this.applySimpleRenderingRebuild(nextProfile.simpleRendering, nextProfile.shadowsEnabled);
+    }
+  }
+
+  private createPoolMaterial(colorHex: number, roughness: number, metalness: number, simple: boolean): THREE.Material {
+    if (simple) {
+      return new THREE.MeshLambertMaterial({ color: colorHex });
+    }
+    return new THREE.MeshStandardMaterial({ color: colorHex, roughness, metalness });
+  }
+
+  private applySimpleRenderingRebuild(simpleRendering: boolean, shadowsEnabled: boolean): void {
+    this.campus.dispose();
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.campus = buildStageEnvironment(
+      this.scene,
+      this.currentStage,
+      maxAniso,
+      shadowsEnabled,
+      simpleRendering,
+    );
+    this.redrawTurfCanvasFromGrid();
+
+    if (this.projInstanced) {
+      (this.projInstanced.material as THREE.Material).dispose();
+      this.projInstanced.material = this.createPoolMaterial(0xffffff, 0.2, 0.08, simpleRendering);
+    }
+    if (this.bombInstanced) {
+      (this.bombInstanced.material as THREE.Material).dispose();
+      this.bombInstanced.material = this.createPoolMaterial(0xffffff, 0.22, 0.15, simpleRendering);
+    }
+    if (this.partInstanced) {
+      (this.partInstanced.material as THREE.Material).dispose();
+      this.partInstanced.material = this.createPoolMaterial(0xffffff, 0.22, 0.05, simpleRendering);
+    }
+
+    for (const [id, oldRig] of this.rigs.entries()) {
+      const p = this.players.get(id);
+      if (!p) continue;
+      this.scene.remove(oldRig.root);
+      oldRig.dispose();
+      const newRig = createCharacterRig(
+        p.team,
+        p.name,
+        p.weapon,
+        id === this.localPlayerId,
+        shadowsEnabled,
+        this.shadowTexture,
+        simpleRendering,
+      );
+      newRig.root.position.set(p.x, p.y, p.z);
+      newRig.root.rotation.y = p.yaw;
+      newRig.root.visible = p.alive;
+      this.scene.add(newRig.root);
+      this.rigs.set(id, newRig);
+    }
+
+    if (this.showcase) {
+      this.scene.remove(this.showcase.root);
+      this.showcase.dispose();
+      this.showcase = createFloatingWeaponShowcase(
+        this.showcaseWeapon,
+        this.showcaseTeam,
+        simpleRendering,
+      );
+      this.showcase.root.position.set(-7.5, 2.35, 0);
+      this.scene.add(this.showcase.root);
+    }
   }
 
   private initThree(): void {
@@ -206,19 +307,21 @@ export class SceneController {
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
+    const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
+
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !profile.simpleRendering,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.pixelRatioCap));
     this.renderer.setSize(
       this.container.clientWidth || window.innerWidth,
       this.container.clientHeight || window.innerHeight,
     );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = profile.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -228,32 +331,33 @@ export class SceneController {
     this.scene = new THREE.Scene();
     const skyColor = new THREE.Color(0xd2ebff);
     this.scene.background = skyColor;
-    this.scene.fog = new THREE.FogExp2(0xd2ebff, 0.0065);
+    this.fog = new THREE.FogExp2(0xd2ebff, 0.0065);
+    this.scene.fog = profile.simpleRendering ? null : this.fog;
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
+    this.scene.environment = profile.simpleRendering ? null : this.envMap;
 
-    const hemi = new THREE.HemisphereLight(0xa3d5ff, 0x5c6b5e, 0.88);
+    const hemi = new THREE.HemisphereLight(0xa3d5ff, 0x5c6b5e, 0.92);
     hemi.position.set(0, 50, 0);
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(0xffdfa8, 1.55);
     sun.position.set(28, 42, 22);
-    sun.castShadow = !this.isSoftwareGl;
-    if (sun.castShadow) {
-      sun.shadow.mapSize.width = 1024;
-      sun.shadow.mapSize.height = 1024;
-      sun.shadow.camera.near = 2;
-      sun.shadow.camera.far = 130;
-      const d = 42;
-      sun.shadow.camera.left = -d;
-      sun.shadow.camera.right = d;
-      sun.shadow.camera.top = d;
-      sun.shadow.camera.bottom = -d;
-      sun.shadow.bias = -0.0005;
-      sun.shadow.normalBias = 0.02;
-    }
+    sun.castShadow = profile.shadowsEnabled;
+    sun.shadow.mapSize.width = 1024;
+    sun.shadow.mapSize.height = 1024;
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = 130;
+    const d = 42;
+    sun.shadow.camera.left = -d;
+    sun.shadow.camera.right = d;
+    sun.shadow.camera.top = d;
+    sun.shadow.camera.bottom = -d;
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.02;
+    this.sunLight = sun;
     this.scene.add(sun);
 
     const rim = new THREE.DirectionalLight(0x8ecae6, 0.45);
@@ -271,7 +375,8 @@ export class SceneController {
       this.scene,
       this.currentStage,
       maxAniso,
-      !this.isSoftwareGl,
+      profile.shadowsEnabled,
+      profile.simpleRendering,
     );
 
     if (!this.isSoftwareGl) {
@@ -280,11 +385,13 @@ export class SceneController {
   }
 
   private initPools(): void {
-    const projGeo = new THREE.SphereGeometry(0.24, 10, 8);
-    const projMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2, metalness: 0.08 });
+    const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
+    const projGeo = new THREE.SphereGeometry(0.24, 8, 6);
+    const projMat = this.createPoolMaterial(0xffffff, 0.2, 0.08, profile.simpleRendering);
     this.projInstanced = new THREE.InstancedMesh(projGeo, projMat, MAX_PROJECTILES);
     this.projInstanced.frustumCulled = false;
     this.projInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.projInstanced.count = 0;
     this.scene.add(this.projInstanced);
 
     for (let i = 0; i < MAX_PROJECTILES; i++) {
@@ -313,10 +420,11 @@ export class SceneController {
 
     // Bomb pool (triangular prism/pyramid splat bomb shape)
     const bombGeo = new THREE.ConeGeometry(0.36, 0.52, 4);
-    const bombMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.15 });
+    const bombMat = this.createPoolMaterial(0xffffff, 0.22, 0.15, profile.simpleRendering);
     this.bombInstanced = new THREE.InstancedMesh(bombGeo, bombMat, MAX_BOMBS);
     this.bombInstanced.frustumCulled = false;
     this.bombInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.bombInstanced.count = 0;
     this.scene.add(this.bombInstanced);
 
     for (let i = 0; i < MAX_BOMBS; i++) {
@@ -338,11 +446,12 @@ export class SceneController {
       this.bombInstanced.setColorAt(i, _color.setHex(0xffffff));
     }
 
-    const partGeo = new THREE.SphereGeometry(0.18, 6, 6);
-    const partMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.22, metalness: 0.05 });
+    const partGeo = new THREE.SphereGeometry(0.18, 6, 5);
+    const partMat = this.createPoolMaterial(0xffffff, 0.22, 0.05, profile.simpleRendering);
     this.partInstanced = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES);
     this.partInstanced.frustumCulled = false;
     this.partInstanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.partInstanced.count = 0;
     this.scene.add(this.partInstanced);
 
     for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -377,12 +486,14 @@ export class SceneController {
     this.campus.dispose();
     this.isWaitingRoomMap = waitingRoomFlag;
     this.currentStage = nextStage;
+    const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.campus = buildStageEnvironment(
       this.scene,
       this.currentStage,
       maxAniso,
-      !this.isSoftwareGl,
+      profile.shadowsEnabled,
+      profile.simpleRendering,
     );
     this.turf.configureForStage(this.currentStage);
     this.redrawTurfCanvasFromGrid();
@@ -398,9 +509,9 @@ export class SceneController {
     for (const p of this.projectiles) p.active = false;
     for (const b of this.bombs) b.active = false;
     for (const pt of this.particles) pt.active = false;
-    this.stepProjectiles(0);
-    this.stepBombs(0);
-    this.stepParticles(0);
+    this.projInstanced.count = 0;
+    this.bombInstanced.count = 0;
+    this.partInstanced.count = 0;
   }
 
   private clearShowcase(): void {
@@ -421,8 +532,11 @@ export class SceneController {
   enterWeaponSelect(weapon: WeaponId, team: TeamId = 'orange'): void {
     this.clearEntities();
     this.loadStageSpec(WAITING_CLASSROOM_STAGE, true);
+    this.showcaseWeapon = weapon;
+    this.showcaseTeam = team;
+    const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
     if (!this.showcase) {
-      this.showcase = createFloatingWeaponShowcase(weapon, team);
+      this.showcase = createFloatingWeaponShowcase(weapon, team, profile.simpleRendering);
       this.showcase.root.position.set(-7.5, 2.35, 0);
       this.scene.add(this.showcase.root);
     } else {
@@ -436,6 +550,8 @@ export class SceneController {
   }
 
   updateShowcaseWeapon(weapon: WeaponId, team: TeamId = 'orange'): void {
+    this.showcaseWeapon = weapon;
+    this.showcaseTeam = team;
     this.showcase?.setWeapon(weapon, team);
   }
 
@@ -460,6 +576,10 @@ export class SceneController {
     this.rollerTrailTimer = 0;
     this.killFeed = [];
     this.cpuFireCooldowns.clear();
+    this.pendingPaintEvents = [];
+    this.lastLocalNetSignature = '';
+    this.turfRevision = 0;
+    this.lastBroadcastTurfRevision = -1;
     this.clearHeldInputs();
 
     this.turf.reset(this.currentStage);
@@ -508,13 +628,15 @@ export class SceneController {
       };
       this.players.set(p.id, p);
 
+      const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
       const rig = createCharacterRig(
         p.team,
         p.name,
         p.weapon,
         isSelf,
-        !this.isSoftwareGl,
+        profile.shadowsEnabled,
         this.shadowTexture,
+        profile.simpleRendering,
       );
       rig.root.position.set(p.x, p.y, p.z);
       rig.root.rotation.y = p.yaw;
@@ -853,6 +975,10 @@ export class SceneController {
     this.rollerTrailTimer = 0;
     this.killFeed = [];
     this.cpuFireCooldowns.clear();
+    this.pendingPaintEvents = [];
+    this.lastLocalNetSignature = '';
+    this.turfRevision = 0;
+    this.lastBroadcastTurfRevision = -1;
     this.clearHeldInputs();
 
     for (const rig of this.rigs.values()) {
@@ -920,13 +1046,15 @@ export class SceneController {
       };
       this.players.set(p.id, p);
 
+      const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
       const rig = createCharacterRig(
         p.team,
         p.name,
         p.weapon,
         isSelf,
-        !this.isSoftwareGl,
+        profile.shadowsEnabled,
         this.shadowTexture,
+        profile.simpleRendering,
       );
       rig.root.position.set(p.x, p.y, p.z);
       rig.root.rotation.y = p.yaw;
@@ -1010,19 +1138,53 @@ export class SceneController {
           joinedAt: member.joinedAt,
         };
         this.players.set(p.id, p);
+        const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
         const rig = createCharacterRig(
           p.team,
           p.name,
           p.weapon,
           p.id === this.localPlayerId,
-          !this.isSoftwareGl,
+          profile.shadowsEnabled,
           this.shadowTexture,
+          profile.simpleRendering,
         );
         this.scene.add(rig.root);
         this.rigs.set(p.id, rig);
       }
       if (member.isCpu) cpuIdx++;
     }
+  }
+
+  private applyRemotePlayerTuple(tuple: CompactPlayerTuple): void {
+    const [id, x, y, z, vx, vy, vz, yaw, pitch, hp, ink, weapon, flags, splats, paintedCells] = tuple;
+    if (id === this.localPlayerId) return;
+    const p = this.players.get(id);
+    if (!p) return;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.yaw = yaw;
+    p.pitch = pitch;
+    p.hp = hp;
+    p.ink = ink;
+    if (weapon && p.weapon !== weapon) {
+      p.weapon = weapon;
+      this.rigs.get(p.id)?.setWeapon(weapon);
+    }
+    p.specialActiveTimer = (flags & 1) !== 0 ? 0.5 : 0;
+    p.submerging = (flags & 2) !== 0;
+    p.shooting = (flags & 4) !== 0;
+    p.alive = (flags & 8) !== 0;
+    p.splats = splats;
+    p.paintedCells = paintedCells;
+  }
+
+  private queueNetworkPaint(x: number, y: number, z: number, radius: number, team: TeamId): void {
+    if (this.network.mode === 'solo') return;
+    coalescePaintTuple(this.pendingPaintEvents, x, y, z, radius, team);
   }
 
   handleRemotePacket(pkt: NetPacket): void {
@@ -1050,6 +1212,10 @@ export class SceneController {
       p.alive = pkt.alive;
       p.splats = pkt.splats;
       p.paintedCells = pkt.paintedCells;
+    } else if (pkt.type === 'players_batch') {
+      for (const tuple of pkt.states) {
+        this.applyRemotePlayerTuple(tuple);
+      }
     } else if (pkt.type === 'shoot_event') {
       if (pkt.id === this.localPlayerId) return;
       this.spawnProjectile(
@@ -1066,18 +1232,40 @@ export class SceneController {
         pkt.gravity,
         pkt.life,
       );
+    } else if (pkt.type === 'shoot_batch') {
+      for (const s of pkt.shots) {
+        if (s[0] === this.localPlayerId) continue;
+        this.spawnProjectile(
+          s[0],
+          s[1] === 0 ? 'orange' : 'cyan',
+          s[2],
+          s[3],
+          s[4],
+          s[5],
+          s[6],
+          s[7],
+          s[8],
+          s[9],
+          s[10],
+          s[11],
+        );
+      }
     } else if (pkt.type === 'bomb_event') {
       if (pkt.ownerId === this.localPlayerId) return;
       this.spawnBomb(pkt.ownerId, pkt.team, pkt.x, pkt.y, pkt.z, pkt.vx, pkt.vy, pkt.vz);
     } else if (pkt.type === 'special_event') {
       const p = this.players.get(pkt.id);
       if (p) {
-        this.spawnBurst(p.x, p.y + 1.4, p.z, pkt.team, 18);
+        this.spawnBurst(p.x, p.y + 1.4, p.z, pkt.team, 10);
       }
     } else if (pkt.type === 'nice_event') {
       soundEngine.playNice();
     } else if (pkt.type === 'paint_event') {
       this.applySplat(pkt.x, pkt.z, pkt.radius, pkt.team, pkt.y ?? 0);
+    } else if (pkt.type === 'paint_batch') {
+      for (const item of pkt.splats) {
+        this.applySplat(item[0], item[2], item[3], item[4] === 0 ? 'orange' : 'cyan', item[1]);
+      }
     } else if (pkt.type === 'damage_event') {
       const target = this.players.get(pkt.targetId);
       if (target && target.id === this.localPlayerId && target.alive && target.invulnTimer <= 0) {
@@ -1089,11 +1277,21 @@ export class SceneController {
       }
     } else if (pkt.type === 'turf_sync') {
       if (!this.network.isHost) {
-        this.turf.applySnapshot(
-          new Uint8Array(pkt.cells),
-          pkt.upperCells ? new Uint8Array(pkt.upperCells) : undefined,
-        );
-        this.redrawTurfCanvasFromGrid();
+        const nextCells =
+          pkt.turfRle && pkt.turfLen
+            ? decodeTurfRle(pkt.turfRle, pkt.turfLen)
+            : pkt.cells
+              ? new Uint8Array(pkt.cells)
+              : null;
+        const nextUpper =
+          pkt.upperTurfRle && pkt.upperTurfLen
+            ? decodeTurfRle(pkt.upperTurfRle, pkt.upperTurfLen)
+            : pkt.upperCells
+              ? new Uint8Array(pkt.upperCells)
+              : undefined;
+        if (nextCells && this.turf.applySnapshotIfChanged(nextCells, nextUpper)) {
+          this.redrawTurfCanvasFromGrid();
+        }
       }
     } else if (pkt.type === 'match_end') {
       if (!this.network.isHost && this.phase === 'playing') {
@@ -1210,15 +1408,25 @@ export class SceneController {
         if (this.network.mode !== 'solo') {
           if (nowSec - this.lastTimerBroadcast > 1.0) {
             this.lastTimerBroadcast = nowSec;
-            this.network.sendPacket({ type: 'timer_sync', timeRemaining: this.timeRemaining });
+            this.network.sendPacket({ type: 'timer_sync', timeRemaining: this.timeRemaining }, true);
           }
-          if (nowSec - this.lastTurfBroadcast > 3.5) {
+          if (
+            this.turfRevision !== this.lastBroadcastTurfRevision &&
+            nowSec - this.lastTurfBroadcast > 7.5
+          ) {
             this.lastTurfBroadcast = nowSec;
-            this.network.sendPacket({
-              type: 'turf_sync',
-              cells: Array.from(this.turf.cells),
-              upperCells: this.turf.upperCells.length > 0 ? Array.from(this.turf.upperCells) : undefined,
-            });
+            this.lastBroadcastTurfRevision = this.turfRevision;
+            this.network.sendPacket(
+              {
+                type: 'turf_sync',
+                turfRle: encodeTurfRle(this.turf.cells),
+                turfLen: this.turf.cells.length,
+                upperTurfRle:
+                  this.turf.upperCells.length > 0 ? encodeTurfRle(this.turf.upperCells) : undefined,
+                upperTurfLen: this.turf.upperCells.length > 0 ? this.turf.upperCells.length : undefined,
+              },
+              true,
+            );
           }
         }
         if (this.timeRemaining <= 0) {
@@ -1255,6 +1463,20 @@ export class SceneController {
       }
     }
 
+    // 2b. Subtle dead-reckoning for remote online players between 15Hz sync packets
+    if (this.network.mode !== 'solo') {
+      const halfW = this.currentStage.width * 0.5 - 0.5;
+      const halfD = this.currentStage.depth * 0.5 - 0.5;
+      for (const p of this.players.values()) {
+        if (!p.alive || p.id === this.localPlayerId) continue;
+        if (p.isCpu && this.network.isHost) continue;
+        if (Math.abs(p.vx) > 0.1 || Math.abs(p.vz) > 0.1) {
+          p.x = THREE.MathUtils.clamp(p.x + p.vx * dt * 0.45, -halfW, halfW);
+          p.z = THREE.MathUtils.clamp(p.z + p.vz * dt * 0.45, -halfD, halfD);
+        }
+      }
+    }
+
     // 3. Step Projectiles, Bombs & Particles
     this.stepProjectiles(dt);
     this.stepBombs(dt);
@@ -1263,70 +1485,84 @@ export class SceneController {
     // 4. Sync Character Visual Rigs
     this.updateCharacterRigs(dt, nowSec);
 
-    // 5. Flush turf canvas updates (1F & 2F)
-    if (this.turfDirty) {
-      this.campus.turfTexture.needsUpdate = true;
-      this.turfDirty = false;
-    }
-    if (this.upperTurfDirty && this.campus.upperTurfTexture) {
-      this.campus.upperTurfTexture.needsUpdate = true;
-      this.upperTurfDirty = false;
+    // 5. Flush turf canvas updates (coalesced to reduce dynamic GPU texture upload stalls)
+    if (this.turfDirty || this.upperTurfDirty) {
+      const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
+      const minUploadIntervalMs = profile.simpleRendering ? 85 : 55;
+      if (nowMs - this.lastTurfUploadMs >= minUploadIntervalMs) {
+        this.lastTurfUploadMs = nowMs;
+        if (this.turfDirty) {
+          this.campus.turfTexture.needsUpdate = true;
+          this.turfDirty = false;
+        }
+        if (this.upperTurfDirty && this.campus.upperTurfTexture) {
+          this.campus.upperTurfTexture.needsUpdate = true;
+          this.upperTurfDirty = false;
+        }
+      }
     }
 
     // 6. Camera follow & local-only ceiling see-through
     this.updateCamera(dt);
     this.updateLocalCeilingVisibility(dt);
 
-    // 7. Network state sync (~20Hz)
-    if (this.network.mode !== 'solo' && nowSec - this.lastNetSync > 0.05) {
-      this.lastNetSync = nowSec;
-      if (local) {
-        this.network.sendPacket({
-          type: 'player_state',
-          id: local.id,
-          x: local.x,
-          y: local.y,
-          z: local.z,
-          vx: local.vx,
-          vy: local.vy,
-          vz: local.vz,
-          yaw: local.yaw,
-          pitch: local.pitch,
-          hp: local.hp,
-          ink: local.ink,
-          weapon: local.weapon,
-          specialActive: local.specialActiveTimer > 0,
-          submerging: local.submerging,
-          shooting: local.shooting,
-          alive: local.alive,
-          splats: local.splats,
-          paintedCells: local.paintedCells,
-        });
+    // 7. Network state & coalesced paint sync (~15Hz normal / ~10.5Hz simple, batched & backpressure-guarded)
+    if (this.network.mode !== 'solo') {
+      if (this.pendingPaintEvents.length > 0 && nowSec - this.lastPaintFlush >= 0.085) {
+        this.lastPaintFlush = nowSec;
+        const splats = this.pendingPaintEvents.splice(0, 24);
+        this.network.sendPacket({ type: 'paint_batch', splats }, false);
       }
-      if (this.phase === 'playing' && this.network.isHost) {
-        for (const p of this.players.values()) {
-          if (!p.isCpu) continue;
-          this.network.sendPacket({
-            type: 'player_state',
-            id: p.id,
-            x: p.x,
-            y: p.y,
-            z: p.z,
-            vx: p.vx,
-            vy: p.vy,
-            vz: p.vz,
-            yaw: p.yaw,
-            pitch: p.pitch,
-            hp: p.hp,
-            ink: p.ink,
-            weapon: p.weapon,
-            specialActive: p.specialActiveTimer > 0,
-            submerging: p.submerging,
-            shooting: p.shooting,
-            alive: p.alive,
-            splats: p.splats,
-            paintedCells: p.paintedCells,
-          });
+
+      const syncInterval = this.controls.simpleRendering ? 0.095 : 0.065;
+      if (nowSec - this.lastNetSync >= syncInterval) {
+        if (this.network.isHost) {
+          this.lastNetSync = nowSec;
+          const states: CompactPlayerTuple[] = [];
+          if (local) states.push(packPlayerTuple(local));
+          if (this.phase === 'playing') {
+            for (const p of this.players.values()) {
+              if (p.isCpu) states.push(packPlayerTuple(p));
+            }
+          }
+          if (states.length > 0) {
+            this.network.sendPacket({ type: 'players_batch', states }, true);
+          }
+        } else if (local) {
+          const rx = roundNetFloat(local.x);
+          const ry = roundNetFloat(local.y);
+          const rz = roundNetFloat(local.z);
+          const ryaw = roundNetFloat(local.yaw);
+          const sig = `${rx}|${ry}|${rz}|${ryaw}|${local.submerging ? 1 : 0}|${local.shooting ? 1 : 0}|${local.alive ? 1 : 0}|${local.weapon}`;
+          const changed = sig !== this.lastLocalNetSignature;
+          if (changed || nowSec - this.lastNetSync >= 0.35) {
+            this.lastNetSync = nowSec;
+            this.lastLocalNetSignature = sig;
+            this.network.sendPacket(
+              {
+                type: 'player_state',
+                id: local.id,
+                x: rx,
+                y: ry,
+                z: rz,
+                vx: roundNetFloat(local.vx),
+                vy: roundNetFloat(local.vy),
+                vz: roundNetFloat(local.vz),
+                yaw: ryaw,
+                pitch: roundNetFloat(local.pitch),
+                hp: Math.round(local.hp),
+                ink: Math.round(local.ink),
+                weapon: local.weapon,
+                specialActive: local.specialActiveTimer > 0,
+                submerging: local.submerging,
+                shooting: local.shooting,
+                alive: local.alive,
+                splats: local.splats,
+                paintedCells: local.paintedCells,
+              },
+              true,
+            );
+          }
         }
       }
     }
@@ -1483,16 +1719,7 @@ export class SceneController {
       if (local.specialActiveTimer <= 0) {
         local.specialCharge = Math.min(100, local.specialCharge + cells * 0.35);
       }
-      if (this.network.mode !== 'solo') {
-        this.network.sendPacket({
-          type: 'paint_event',
-          x: aheadX,
-          y: local.y,
-          z: aheadZ,
-          radius: spec.rollerTrailRadius,
-          team: local.team,
-        });
-      }
+      this.queueNetworkPaint(aheadX, local.y, aheadZ, spec.rollerTrailRadius, local.team);
     }
   }
 
@@ -1652,6 +1879,9 @@ export class SceneController {
     const sy = player.y + 1.08;
     const sz = player.z - cosY * 0.65 - sinY * 0.25;
 
+    const batchedShots: CompactShootTuple[] = [];
+    const teamCode: 0 | 1 = player.team === 'orange' ? 0 : 1;
+
     for (let i = 0; i < count; i++) {
       const spreadFactor = isSpecial ? Math.max(spec.spread, 0.24) : spec.spread;
       const fanOffset =
@@ -1685,22 +1915,25 @@ export class SceneController {
       );
 
       if (broadcastNet && this.network.mode !== 'solo') {
-        this.network.sendPacket({
-          type: 'shoot_event',
-          id: player.id,
-          team: player.team,
-          x: sx,
-          y: sy,
-          z: sz,
-          vx,
-          vy,
-          vz,
-          paintRadius: pRad,
-          damage: dmg,
-          gravity: spec.gravity,
-          life: spec.lifeSec,
-        });
+        batchedShots.push([
+          player.id,
+          teamCode,
+          roundNetFloat(sx),
+          roundNetFloat(sy),
+          roundNetFloat(sz),
+          roundNetFloat(vx),
+          roundNetFloat(vy),
+          roundNetFloat(vz),
+          roundNetFloat(pRad),
+          Math.round(dmg),
+          roundNetFloat(spec.gravity),
+          roundNetFloat(spec.lifeSec),
+        ]);
       }
+    }
+
+    if (batchedShots.length > 0 && this.network.mode !== 'solo') {
+      this.network.sendPacket({ type: 'shoot_batch', shots: batchedShots }, true);
     }
 
     if (player.id === this.localPlayerId) {
@@ -1796,14 +2029,11 @@ export class SceneController {
   private stepProjectiles(dt: number): void {
     const halfW = this.currentStage.width * 0.5;
     const halfD = this.currentStage.depth * 0.5;
+    let activeCount = 0;
 
     for (let i = 0; i < MAX_PROJECTILES; i++) {
       const p = this.projectiles[i];
-      if (!p.active) {
-        _mat4.makeScale(0, 0, 0);
-        this.projInstanced.setMatrixAt(i, _mat4);
-        continue;
-      }
+      if (!p.active) continue;
 
       p.life -= dt;
       p.vy -= p.gravity * dt;
@@ -1903,46 +2133,39 @@ export class SceneController {
         this.spawnBurst(clampedX, Math.max(0.2, p.y), clampedZ, p.team, 5);
         if (p.ownerId === this.localPlayerId) {
           soundEngine.playSplatLand();
-          if (this.network.mode !== 'solo') {
-            this.network.sendPacket({
-              type: 'paint_event',
-              x: clampedX,
-              y: splatY,
-              z: clampedZ,
-              radius: p.paintRadius,
-              team: p.team,
-            });
-          }
+          this.queueNetworkPaint(clampedX, splatY, clampedZ, p.paintRadius, p.team);
         }
       }
 
       if (hitSomething || p.life <= 0) {
         p.active = false;
-        _mat4.makeScale(0, 0, 0);
-        this.projInstanced.setMatrixAt(i, _mat4);
       } else {
         _vec3A.set(p.x, p.y, p.z);
         _scale.set(1, 0.9, 1);
         _mat4.compose(_vec3A, _quat.identity(), _scale);
-        this.projInstanced.setMatrixAt(i, _mat4);
-        this.projInstanced.setColorAt(i, _color.setHex(TEAM_COLORS[p.team].num));
+        this.projInstanced.setMatrixAt(activeCount, _mat4);
+        this.projInstanced.setColorAt(activeCount, _color.setHex(TEAM_COLORS[p.team].num));
+        activeCount++;
       }
     }
-    this.projInstanced.instanceMatrix.needsUpdate = true;
-    if (this.projInstanced.instanceColor) this.projInstanced.instanceColor.needsUpdate = true;
+
+    if (activeCount > 0 || this.projInstanced.count !== 0) {
+      this.projInstanced.count = activeCount;
+      if (activeCount > 0) {
+        this.projInstanced.instanceMatrix.needsUpdate = true;
+        if (this.projInstanced.instanceColor) this.projInstanced.instanceColor.needsUpdate = true;
+      }
+    }
   }
 
   private stepBombs(dt: number): void {
     const halfW = this.currentStage.width * 0.5;
     const halfD = this.currentStage.depth * 0.5;
+    let activeCount = 0;
 
     for (let i = 0; i < MAX_BOMBS; i++) {
       const b = this.bombs[i];
-      if (!b.active) {
-        _mat4.makeScale(0, 0, 0);
-        this.bombInstanced.setMatrixAt(i, _mat4);
-        continue;
-      }
+      if (!b.active) continue;
 
       b.fuse -= dt;
       b.vy -= 21 * dt;
@@ -1963,8 +2186,6 @@ export class SceneController {
 
       if (b.fuse <= 0) {
         b.active = false;
-        _mat4.makeScale(0, 0, 0);
-        this.bombInstanced.setMatrixAt(i, _mat4);
 
         const cells = this.applySplat(b.x, b.z, 3.9, b.team, b.y);
         const owner = this.players.get(b.ownerId);
@@ -1978,7 +2199,6 @@ export class SceneController {
         soundEngine.playBombExplode();
         this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.26);
 
-        // Splash damage in radius (disabled in waiting_room practice zone)
         if (canDamagePlayersInPhase(this.phase)) {
           for (const target of this.players.values()) {
             if (!target.alive || target.team === b.team || target.invulnTimer > 0) continue;
@@ -2002,27 +2222,27 @@ export class SceneController {
           }
         }
 
-        if (b.ownerId === this.localPlayerId && this.network.mode !== 'solo') {
-          this.network.sendPacket({
-            type: 'paint_event',
-            x: b.x,
-            y: b.y,
-            z: b.z,
-            radius: 3.9,
-            team: b.team,
-          });
+        if (b.ownerId === this.localPlayerId) {
+          this.queueNetworkPaint(b.x, b.y, b.z, 3.9, b.team);
         }
       } else {
         const pulse = b.fuse < 0.35 ? 1.25 : 1.0;
         _vec3A.set(b.x, b.y, b.z);
         _scale.set(pulse, pulse, pulse);
         _mat4.compose(_vec3A, _quat.identity(), _scale);
-        this.bombInstanced.setMatrixAt(i, _mat4);
-        this.bombInstanced.setColorAt(i, _color.setHex(TEAM_COLORS[b.team].num));
+        this.bombInstanced.setMatrixAt(activeCount, _mat4);
+        this.bombInstanced.setColorAt(activeCount, _color.setHex(TEAM_COLORS[b.team].num));
+        activeCount++;
       }
     }
-    this.bombInstanced.instanceMatrix.needsUpdate = true;
-    if (this.bombInstanced.instanceColor) this.bombInstanced.instanceColor.needsUpdate = true;
+
+    if (activeCount > 0 || this.bombInstanced.count !== 0) {
+      this.bombInstanced.count = activeCount;
+      if (activeCount > 0) {
+        this.bombInstanced.instanceMatrix.needsUpdate = true;
+        if (this.bombInstanced.instanceColor) this.bombInstanced.instanceColor.needsUpdate = true;
+      }
+    }
   }
 
   private damagePlayer(target: PlayerState, amount: number, attackerId: string): void {
@@ -2057,16 +2277,7 @@ export class SceneController {
         });
         if (this.killFeed.length > 4) this.killFeed.shift();
 
-        if (this.network.mode !== 'solo') {
-          this.network.sendPacket({
-            type: 'paint_event',
-            x: target.x,
-            y: target.y,
-            z: target.z,
-            radius: 2.7,
-            team: attacker.team,
-          });
-        }
+        this.queueNetworkPaint(target.x, target.y, target.z, 2.7, attacker.team);
       }
       this.hitstopTimer = 0.045;
       this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.55);
@@ -2076,7 +2287,9 @@ export class SceneController {
   }
 
   private spawnBurst(x: number, y: number, z: number, team: TeamId, count: number): void {
-    for (let k = 0; k < count; k++) {
+    const simple = this.controls.simpleRendering || this.isSoftwareGl;
+    const actualCount = simple ? Math.max(2, Math.ceil(count * 0.5)) : count;
+    for (let k = 0; k < actualCount; k++) {
       const pt = this.particles[this.partCursor];
       this.partCursor = (this.partCursor + 1) % MAX_PARTICLES;
       const angle = Math.random() * Math.PI * 2;
@@ -2096,13 +2309,10 @@ export class SceneController {
   }
 
   private stepParticles(dt: number): void {
+    let activeCount = 0;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const pt = this.particles[i];
-      if (!pt.active) {
-        _mat4.makeScale(0, 0, 0);
-        this.partInstanced.setMatrixAt(i, _mat4);
-        continue;
-      }
+      if (!pt.active) continue;
       pt.life -= dt;
       pt.vy -= 14 * dt;
       pt.x += pt.vx * dt;
@@ -2110,19 +2320,24 @@ export class SceneController {
       pt.z += pt.vz * dt;
       if (pt.life <= 0 || pt.y < 0) {
         pt.active = false;
-        _mat4.makeScale(0, 0, 0);
-        this.partInstanced.setMatrixAt(i, _mat4);
       } else {
         const s = pt.scale * (pt.life / pt.maxLife);
         _vec3A.set(pt.x, pt.y, pt.z);
         _scale.set(s, s, s);
         _mat4.compose(_vec3A, _quat.identity(), _scale);
-        this.partInstanced.setMatrixAt(i, _mat4);
-        this.partInstanced.setColorAt(i, _color.setHex(TEAM_COLORS[pt.team].num));
+        this.partInstanced.setMatrixAt(activeCount, _mat4);
+        this.partInstanced.setColorAt(activeCount, _color.setHex(TEAM_COLORS[pt.team].num));
+        activeCount++;
       }
     }
-    this.partInstanced.instanceMatrix.needsUpdate = true;
-    if (this.partInstanced.instanceColor) this.partInstanced.instanceColor.needsUpdate = true;
+
+    if (activeCount > 0 || this.partInstanced.count !== 0) {
+      this.partInstanced.count = activeCount;
+      if (activeCount > 0) {
+        this.partInstanced.instanceMatrix.needsUpdate = true;
+        if (this.partInstanced.instanceColor) this.partInstanced.instanceColor.needsUpdate = true;
+      }
+    }
   }
 
   private applySplat(
@@ -2161,6 +2376,9 @@ export class SceneController {
       ctx.fill();
     }
 
+    if (claimed > 0) {
+      this.turfRevision++;
+    }
     if (useUpper) {
       this.upperTurfDirty = true;
     } else {
@@ -2184,16 +2402,24 @@ export class SceneController {
       const cellH = h / this.turf.rows;
       const dotR = Math.max(cellW, cellH) * 0.78;
 
-      for (let r = 0; r < this.turf.rows; r++) {
-        const cy = (r + 0.5) * cellH;
-        for (let c = 0; c < this.turf.cols; c++) {
-          const val = buf[r * this.turf.cols + c];
-          if (val === 1 || val === 2) {
-            ctx.fillStyle = val === 1 ? TEAM_COLORS.orange.hex : TEAM_COLORS.cyan.hex;
-            ctx.beginPath();
-            ctx.arc((c + 0.5) * cellW, cy, dotR, 0, Math.PI * 2);
-            ctx.fill();
+      for (const teamVal of [1, 2] as const) {
+        ctx.fillStyle = teamVal === 1 ? TEAM_COLORS.orange.hex : TEAM_COLORS.cyan.hex;
+        ctx.beginPath();
+        let hasAny = false;
+        for (let r = 0; r < this.turf.rows; r++) {
+          const cy = (r + 0.5) * cellH;
+          const rowOffset = r * this.turf.cols;
+          for (let c = 0; c < this.turf.cols; c++) {
+            if (buf[rowOffset + c] === teamVal) {
+              const cx = (c + 0.5) * cellW;
+              ctx.moveTo(cx + dotR, cy);
+              ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
+              hasAny = true;
+            }
           }
+        }
+        if (hasAny) {
+          ctx.fill();
         }
       }
       texture.needsUpdate = true;
@@ -2208,6 +2434,7 @@ export class SceneController {
   }
 
   private updateCharacterRigs(dt: number, nowSec: number): void {
+    const disableAnimation = Boolean(this.controls.disablePlayerAnimation);
     for (const p of this.players.values()) {
       const rig = this.rigs.get(p.id);
       if (!rig) continue;
@@ -2215,10 +2442,14 @@ export class SceneController {
       rig.root.visible = p.alive;
       if (!p.alive) continue;
 
-      const lerpK = 1 - Math.exp(-22 * dt);
-      rig.root.position.x += (p.x - rig.root.position.x) * lerpK;
-      rig.root.position.y += (p.y - rig.root.position.y) * lerpK;
-      rig.root.position.z += (p.z - rig.root.position.z) * lerpK;
+      if (disableAnimation) {
+        rig.root.position.set(p.x, p.y, p.z);
+      } else {
+        const lerpK = 1 - Math.exp(-22 * dt);
+        rig.root.position.x += (p.x - rig.root.position.x) * lerpK;
+        rig.root.position.y += (p.y - rig.root.position.y) * lerpK;
+        rig.root.position.z += (p.z - rig.root.position.z) * lerpK;
+      }
       rig.root.rotation.y = p.yaw;
 
       const onOwnInk = this.turf.getCellTeamAt(p.x, p.z, p.y) === p.team;
@@ -2237,6 +2468,7 @@ export class SceneController {
         specialActive: p.specialActiveTimer > 0,
         inkFrac: Math.max(0.05, p.ink / p.maxInk),
         team: p.team,
+        disableAnimation,
       });
     }
   }
@@ -2436,6 +2668,7 @@ export class SceneController {
     this.clearShowcase();
     for (const rig of this.rigs.values()) rig.dispose();
     this.campus.dispose();
+    this.envMap?.dispose();
     this.shadowTexture.dispose();
     this.projInstanced.geometry.dispose();
     (this.projInstanced.material as THREE.Material).dispose();

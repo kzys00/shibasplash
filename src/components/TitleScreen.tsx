@@ -149,7 +149,7 @@ export function TitleScreen({
               className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-[#102033] bg-white px-4 py-2 text-sm font-black text-[#102033] shadow-[0_3px_0_#102033] transition-transform active:translate-y-0.5 hover:bg-slate-100"
             >
               <SlidersHorizontal className="w-4 h-4 text-[#007799]" />
-              <span>操作設定（キー変更）</span>
+              <span>操作・描画軽量化設定</span>
             </button>
           </div>
         </div>

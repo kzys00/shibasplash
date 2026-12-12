@@ -317,6 +317,8 @@ function makeSignSprite(text: string, accentHex = '#ff5a1f'): { sprite: THREE.Sp
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
   sprite.scale.set(7.2, 1.58, 1);
   return { sprite, tex };
@@ -335,27 +337,82 @@ function makeContactShadowTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
   return tex;
 }
 
-function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.Group {
+interface MatSpec {
+  color: number;
+  roughness?: number;
+  metalness?: number;
+  transparent?: boolean;
+  opacity?: number;
+  depthWrite?: boolean;
+  side?: THREE.Side;
+  map?: THREE.Texture;
+}
+
+function createStageMaterial(simpleRendering: boolean, spec: MatSpec): THREE.Material {
+  if (simpleRendering) {
+    return new THREE.MeshLambertMaterial({
+      color: spec.color,
+      map: spec.map,
+      transparent: spec.transparent,
+      opacity: spec.opacity ?? 1,
+      depthWrite: spec.depthWrite ?? true,
+      side: spec.side ?? THREE.FrontSide,
+    });
+  }
+  return new THREE.MeshStandardMaterial({
+    color: spec.color,
+    map: spec.map,
+    roughness: spec.roughness ?? 0.7,
+    metalness: spec.metalness ?? 0.04,
+    transparent: spec.transparent,
+    opacity: spec.opacity ?? 1,
+    depthWrite: spec.depthWrite ?? true,
+    side: spec.side ?? THREE.FrontSide,
+  });
+}
+
+class StageMaterialCache {
+  private map = new Map<string, THREE.Material>();
+  constructor(private simpleRendering: boolean) {}
+
+  get(key: string, spec: MatSpec): THREE.Material {
+    let mat = this.map.get(key);
+    if (!mat) {
+      mat = createStageMaterial(this.simpleRendering, spec);
+      this.map.set(key, mat);
+    }
+    return mat;
+  }
+}
+
+function buildObstacleGroup(
+  obs: ArenaObstacle,
+  shadowsEnabled: boolean,
+  simpleRendering: boolean,
+  mats: StageMaterialCache,
+): THREE.Group {
   const group = new THREE.Group();
   const baseY = obs.baseY ?? 0;
   const localH = Math.max(0.2, obs.height - baseY);
   group.position.set(obs.x, baseY, obs.z);
 
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0xc58b4e, roughness: 0.72, metalness: 0.04 });
-  const darkWoodMat = new THREE.MeshStandardMaterial({ color: 0x7c4f2b, roughness: 0.78, metalness: 0.05 });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x6c7a89, roughness: 0.28, metalness: 0.75 });
-  const creamMat = new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.65, metalness: 0.02 });
+  const woodMat = mats.get('wood', { color: 0xc58b4e, roughness: 0.72, metalness: 0.04 });
+  const darkWoodMat = mats.get('darkWood', { color: 0x7c4f2b, roughness: 0.78, metalness: 0.05 });
+  const metalMat = mats.get('metal', { color: 0x6c7a89, roughness: 0.28, metalness: 0.75 });
+  const creamMat = mats.get('cream', { color: 0xf4efe6, roughness: 0.65, metalness: 0.02 });
 
   if (obs.kind === 'stairs') {
     const steps = 10;
     const isAlongX = obs.slopeDir === 'px' || obs.slopeDir === 'nx';
     const stepH = localH / steps;
     const stepLen = (isAlongX ? obs.width : obs.depth) / steps;
-    const stairStepMat = new THREE.MeshStandardMaterial({ color: 0xd9c2a3, roughness: 0.76 });
-    const stairNoseMat = new THREE.MeshStandardMaterial({ color: 0xf4a261, roughness: 0.48 });
+    const stairStepMat = mats.get('stairStep', { color: 0xd9c2a3, roughness: 0.76 });
+    const stairNoseMat = mats.get('stairNose', { color: 0xf4a261, roughness: 0.48 });
 
     for (let s = 0; s < steps; s++) {
       const h = stepH * (s + 1);
@@ -379,7 +436,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     }
 
     // Side stringer handrails
-    const railSideMat = new THREE.MeshStandardMaterial({ color: 0x2b3a4a, roughness: 0.4, metalness: 0.45 });
+    const railSideMat = mats.get('railSide', { color: 0x2b3a4a, roughness: 0.4, metalness: 0.45 });
     for (const side of [-1, 1]) {
       const rail = new THREE.Mesh(
         new THREE.BoxGeometry(
@@ -402,13 +459,13 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     }
   } else if (obs.kind === 'upper_floor') {
     const slabH = Math.max(0.12, localH - 0.08);
-    const slabMat = new THREE.MeshStandardMaterial({ color: 0x3b4d63, roughness: 0.62, metalness: 0.06 });
+    // Upper floor slabs/decks own unique materials per deck so local ceiling fade stays isolated
+    const slabMat = createStageMaterial(simpleRendering, { color: 0x3b4d63, roughness: 0.62, metalness: 0.06 });
     const slab = new THREE.Mesh(new THREE.BoxGeometry(obs.width, slabH, obs.depth), slabMat);
     slab.position.y = slabH * 0.5;
     group.add(slab);
 
-    // Flush cream top surface plate (no overhang so adjacent 2F decks meet cleanly without Z-fighting)
-    const deckMat = new THREE.MeshStandardMaterial({ color: 0xe6dac6, roughness: 0.72, metalness: 0.03 });
+    const deckMat = createStageMaterial(simpleRendering, { color: 0xe6dac6, roughness: 0.72, metalness: 0.03 });
     const trim = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width, 0.08, obs.depth),
       deckMat,
@@ -452,7 +509,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
 
     const bucket = new THREE.Mesh(
       new THREE.CylinderGeometry(0.2, 0.16, 0.3, 10),
-      new THREE.MeshStandardMaterial({ color: 0xffb703, roughness: 0.3, metalness: 0.2 }),
+      mats.get('deskBucket', { color: 0xffb703, roughness: 0.3, metalness: 0.2 }),
     );
     bucket.position.set(0.75, localH + 0.15, -0.15);
     group.add(bucket);
@@ -486,7 +543,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
 
     const artBlob = new THREE.Mesh(
       new THREE.BoxGeometry(0.75, 0.55, 0.105),
-      new THREE.MeshStandardMaterial({ color: 0xfb8500, roughness: 0.4 }),
+      mats.get('artBlob', { color: 0xfb8500, roughness: 0.4 }),
     );
     artBlob.position.set(0, 1.3, 0.145);
     artBlob.rotation.x = -0.12;
@@ -494,26 +551,27 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
   } else if (obs.kind === 'tobibako') {
     const tiers = 5;
     const tierH = (localH - 0.22) / tiers;
+    const tobiA = mats.get('tobiA', { color: 0xd49a5a, roughness: 0.74 });
+    const tobiB = mats.get('tobiB', { color: 0xc08245, roughness: 0.74 });
     for (let i = 0; i < tiers; i++) {
       const frac = 1 - i * 0.08;
-      const shade = i % 2 === 0 ? 0xd49a5a : 0xc08245;
       const tier = new THREE.Mesh(
         new THREE.BoxGeometry(obs.width * frac, tierH - 0.015, obs.depth * frac),
-        new THREE.MeshStandardMaterial({ color: shade, roughness: 0.74 }),
+        i % 2 === 0 ? tobiA : tobiB,
       );
       tier.position.y = tierH * (i + 0.5);
       group.add(tier);
     }
     const cushion = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width * 0.62, 0.22, obs.depth * 0.62),
-      new THREE.MeshStandardMaterial({ color: 0xe63946, roughness: 0.55 }),
+      mats.get('tobiCushion', { color: 0xe63946, roughness: 0.55 }),
     );
     cushion.position.y = localH - 0.11;
     group.add(cushion);
   } else if (obs.kind === 'bench') {
     const base = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width, 0.42, obs.depth),
-      new THREE.MeshStandardMaterial({ color: 0x9fa8b2, roughness: 0.85 }),
+      mats.get('benchBase', { color: 0x9fa8b2, roughness: 0.85 }),
     );
     base.position.y = 0.21;
     group.add(base);
@@ -527,15 +585,15 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
       group.add(slat);
     }
     const shrub = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(0.36, 1),
-      new THREE.MeshStandardMaterial({ color: 0x4ea854, roughness: 0.85 }),
+      new THREE.DodecahedronGeometry(0.36, simpleRendering ? 0 : 1),
+      mats.get('shrub', { color: 0x4ea854, roughness: 0.85 }),
     );
     shrub.position.set(obs.width * 0.34, 0.7, 0);
     group.add(shrub);
   } else if (obs.kind === 'pillar') {
     const plinth = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width, 0.45, obs.depth),
-      new THREE.MeshStandardMaterial({ color: 0x8d99ae, roughness: 0.85 }),
+      mats.get('pillarPlinth', { color: 0x8d99ae, roughness: 0.85 }),
     );
     plinth.position.y = 0.225;
     group.add(plinth);
@@ -547,7 +605,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     group.add(shaft);
     const cap = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width * 1.04, 0.3, obs.depth * 1.04),
-      new THREE.MeshStandardMaterial({ color: 0xd97742, roughness: 0.6 }),
+      mats.get('pillarCap', { color: 0xd97742, roughness: 0.6 }),
     );
     cap.position.y = localH - 0.15;
     group.add(cap);
@@ -561,7 +619,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
 
     const board = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width + 0.05, localH * 0.72, obs.depth * 0.92),
-      new THREE.MeshStandardMaterial({ color: 0x1d4d3a, roughness: 0.82 }),
+      mats.get('blackboard', { color: 0x1d4d3a, roughness: 0.82 }),
     );
     board.position.y = localH * 0.58;
     group.add(board);
@@ -575,18 +633,18 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
   } else if (obs.kind === 'locker') {
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width, localH, obs.depth),
-      new THREE.MeshStandardMaterial({ color: 0x718096, roughness: 0.52, metalness: 0.35 }),
+      mats.get('lockerBody', { color: 0x718096, roughness: 0.52, metalness: 0.35 }),
     );
     body.position.y = localH * 0.5;
     group.add(body);
 
+    const doorA = mats.get('lockerDoorA', { color: 0xa0aec0, roughness: 0.45, metalness: 0.3 });
+    const doorB = mats.get('lockerDoorB', { color: 0x90a0b5, roughness: 0.45, metalness: 0.3 });
     const count = Math.max(3, Math.round(obs.width / 0.95));
     const doorW = (obs.width - 0.25) / count;
+    const doorGeo = new THREE.BoxGeometry(doorW * 0.88, localH * 0.84, obs.depth + 0.04);
     for (let i = 0; i < count; i++) {
-      const door = new THREE.Mesh(
-        new THREE.BoxGeometry(doorW * 0.88, localH * 0.84, obs.depth + 0.04),
-        new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? 0xa0aec0 : 0x90a0b5, roughness: 0.45, metalness: 0.3 }),
-      );
+      const door = new THREE.Mesh(doorGeo, i % 2 === 0 ? doorA : doorB);
       door.position.set(-obs.width * 0.5 + 0.125 + doorW * (i + 0.5), localH * 0.5, 0);
       group.add(door);
     }
@@ -597,14 +655,14 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
 
     const board = new THREE.Mesh(
       new THREE.BoxGeometry(0.14, 1.35, 2.0),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25 }),
+      mats.get('goalBoard', { color: 0xffffff, roughness: 0.25 }),
     );
     board.position.set(obs.x < 0 ? 0.35 : -0.35, localH - 0.75, 0);
     group.add(board);
 
     const rim = new THREE.Mesh(
       new THREE.TorusGeometry(0.38, 0.045, 8, 18),
-      new THREE.MeshStandardMaterial({ color: 0xff5a1f, roughness: 0.35 }),
+      mats.get('goalRim', { color: 0xff5a1f, roughness: 0.35 }),
     );
     rim.rotation.x = Math.PI / 2;
     rim.position.set(obs.x < 0 ? 0.85 : -0.85, localH - 1.12, 0);
@@ -613,10 +671,11 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     const steps = 3;
     const stepH = localH / steps;
     const stepD = obs.depth / steps;
+    const bleacherBlue = mats.get('bleacherBlue', { color: 0x3f6ea6, roughness: 0.58 });
     for (let s = 0; s < steps; s++) {
       const bench = new THREE.Mesh(
         new THREE.BoxGeometry(obs.width, stepH * (s + 1), stepD),
-        s % 2 === 0 ? woodMat : new THREE.MeshStandardMaterial({ color: 0x3f6ea6, roughness: 0.58 }),
+        s % 2 === 0 ? woodMat : bleacherBlue,
       );
       bench.position.set(0, (stepH * (s + 1)) * 0.5, -obs.depth * 0.5 + stepD * (s + 0.5));
       group.add(bench);
@@ -626,18 +685,17 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     stem.position.y = (localH - 0.14) * 0.5;
     group.add(stem);
 
-    const top = new THREE.Mesh(new THREE.CylinderGeometry(obs.width * 0.52, obs.width * 0.52, 0.14, 16), creamMat);
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(obs.width * 0.52, obs.width * 0.52, 0.14, 14), creamMat);
     top.position.y = localH - 0.07;
     group.add(top);
 
-    // Cheerful school parasol pole + canopy high above so view stays open
     const paraPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.3, 8), metalMat);
     paraPole.position.y = localH + 1.15;
     group.add(paraPole);
 
     const canopy = new THREE.Mesh(
       new THREE.ConeGeometry(obs.width * 0.72, 0.65, 8),
-      new THREE.MeshStandardMaterial({
+      mats.get(obs.x < 0 ? 'canopyOrange' : 'canopyTeal', {
         color: obs.x < 0 ? 0xff7b39 : 0x2ec4b6,
         roughness: 0.6,
       }),
@@ -659,21 +717,21 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
 
     const mesh = new THREE.Mesh(
       new THREE.BoxGeometry(0.08, localH - 0.25, obs.depth * 0.96),
-      new THREE.MeshStandardMaterial({ color: 0x1e293b, transparent: true, opacity: 0.62, roughness: 0.9 }),
+      mats.get('netMesh', { color: 0x1e293b, transparent: true, opacity: 0.62, roughness: 0.9 }),
     );
     mesh.position.y = localH * 0.5;
     group.add(mesh);
   } else if (obs.kind === 'platform') {
     const body = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width, Math.max(0.2, localH - 0.12), obs.depth),
-      new THREE.MeshStandardMaterial({ color: 0xd9a066, roughness: 0.7 }),
+      mats.get('platformBody', { color: 0xd9a066, roughness: 0.7 }),
     );
     body.position.y = Math.max(0.1, (localH - 0.12) * 0.5);
     group.add(body);
 
     const rim = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width + 0.12, 0.14, obs.depth + 0.12),
-      new THREE.MeshStandardMaterial({ color: 0x264653, roughness: 0.5 }),
+      mats.get('platformRim', { color: 0x264653, roughness: 0.5 }),
     );
     rim.position.y = localH - 0.06;
     group.add(rim);
@@ -683,10 +741,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     const upperH = Math.max(0.2, localH - baseH - trimH);
     const isHorizontalWall = obs.width >= obs.depth;
 
-    const base = new THREE.Mesh(
-      new THREE.BoxGeometry(obs.width, baseH, obs.depth),
-      woodMat,
-    );
+    const base = new THREE.Mesh(new THREE.BoxGeometry(obs.width, baseH, obs.depth), woodMat);
     base.position.y = baseH * 0.5;
     group.add(base);
 
@@ -703,14 +758,14 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
         localH * 0.22,
         isHorizontalWall ? obs.depth + 0.04 : obs.depth * 0.9,
       ),
-      new THREE.MeshStandardMaterial({ color: 0x8ecae6, roughness: 0.25, metalness: 0.1 }),
+      mats.get('wallWindow', { color: 0x8ecae6, roughness: 0.25, metalness: 0.1 }),
     );
     windowBand.position.y = baseH + upperH * 0.54;
     group.add(windowBand);
 
     const trim = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width, trimH, obs.depth),
-      new THREE.MeshStandardMaterial({ color: 0x3b4d63, roughness: 0.6 }),
+      mats.get('wallTrim', { color: 0x3b4d63, roughness: 0.6 }),
     );
     trim.position.y = localH - trimH * 0.5;
     group.add(trim);
@@ -720,7 +775,10 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     const plinthH = Math.min(0.35, localH * 0.3);
     const plinth = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width, plinthH, obs.depth),
-      new THREE.MeshStandardMaterial({ color: isRail ? 0x3b4d63 : 0x7a8594, roughness: 0.85 }),
+      mats.get(isRail ? 'railPlinth' : 'wallPlinth', {
+        color: isRail ? 0x3b4d63 : 0x7a8594,
+        roughness: 0.85,
+      }),
     );
     plinth.position.y = plinthH * 0.5;
     group.add(plinth);
@@ -728,7 +786,7 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     const bodyH = Math.max(0.15, localH - plinthH - 0.16);
     const wallBody = new THREE.Mesh(
       new THREE.BoxGeometry(obs.width * 0.94, bodyH, obs.depth * 0.92),
-      new THREE.MeshStandardMaterial({
+      mats.get(isRail ? 'railGlass' : 'brickWall', {
         color: isRail ? 0x8ecae6 : 0xd47a55,
         roughness: isRail ? 0.3 : 0.72,
         transparent: isRail,
@@ -747,12 +805,14 @@ function buildObstacleGroup(obs: ArenaObstacle, shadowsEnabled: boolean): THREE.
     group.add(coping);
   }
 
-  group.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
-      child.castShadow = shadowsEnabled;
-      child.receiveShadow = shadowsEnabled;
-    }
-  });
+  if (shadowsEnabled) {
+    group.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+  }
   return group;
 }
 
@@ -768,6 +828,7 @@ export interface CharacterAnimParams {
   specialActive: boolean;
   inkFrac: number;
   team: TeamId;
+  disableAnimation?: boolean;
 }
 
 export interface CharacterVisualRig {
@@ -783,7 +844,7 @@ export interface CharacterVisualRig {
   rightLeg: THREE.Mesh;
   blasterGroup: THREE.Group;
   muzzlePoint: THREE.Object3D;
-  bodyMaterials: THREE.MeshStandardMaterial[];
+  bodyMaterials: Array<THREE.MeshStandardMaterial | THREE.MeshLambertMaterial>;
   shadowDisc: THREE.Mesh;
   nameSprite: THREE.Sprite;
   updateAnimation: (dt: number, nowSec: number, params: CharacterAnimParams) => void;
@@ -796,9 +857,10 @@ export interface CharacterVisualRig {
 function buildWeaponGeometry(
   blasterGroup: THREE.Group,
   weapon: WeaponId,
-  teamMat: THREE.MeshStandardMaterial,
-  metalMat: THREE.MeshStandardMaterial,
+  teamMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial,
+  metalMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial,
   muzzlePoint: THREE.Object3D,
+  simpleRendering = false,
 ): void {
   // Remove previous weapon meshes (keep muzzlePoint)
   for (let i = blasterGroup.children.length - 1; i >= 0; i--) {
@@ -862,7 +924,7 @@ function buildWeaponGeometry(
     // Starch-glue bucket launcher
     const bucket = new THREE.Mesh(
       new THREE.CylinderGeometry(0.28, 0.21, 0.52, 14),
-      new THREE.MeshStandardMaterial({ color: 0xffc300, roughness: 0.35 }),
+      createStageMaterial(simpleRendering, { color: 0xffc300, roughness: 0.35 }),
     );
     bucket.rotation.x = -Math.PI * 0.32;
     bucket.position.set(0, 0.06, -0.34);
@@ -906,7 +968,7 @@ function buildWeaponGeometry(
 
     const eraser = new THREE.Mesh(
       new THREE.CylinderGeometry(0.075, 0.075, 0.1, 8),
-      new THREE.MeshStandardMaterial({ color: 0xff8fa3, roughness: 0.7 }),
+      createStageMaterial(simpleRendering, { color: 0xff8fa3, roughness: 0.7 }),
     );
     eraser.rotation.x = Math.PI / 2;
     eraser.position.set(0, 0, 0.18);
@@ -923,31 +985,32 @@ export function createCharacterRig(
   isSelf: boolean,
   shadowsEnabled: boolean,
   shadowTex: THREE.CanvasTexture,
+  simpleRendering = false,
 ): CharacterVisualRig {
   const root = new THREE.Group();
   const teamCol = TEAM_COLORS[team].num;
 
-  const teamMat = new THREE.MeshStandardMaterial({
+  const teamMat = createStageMaterial(simpleRendering, {
     color: teamCol,
     roughness: 0.35,
     metalness: 0.08,
-  });
-  const uniformMat = new THREE.MeshStandardMaterial({
+  }) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  const uniformMat = createStageMaterial(simpleRendering, {
     color: 0x24344d,
     roughness: 0.72,
     metalness: 0.04,
-  });
-  const skinMat = new THREE.MeshStandardMaterial({
+  }) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  const skinMat = createStageMaterial(simpleRendering, {
     color: 0xffd7ba,
     roughness: 0.65,
     metalness: 0.02,
-  });
-  const metalMat = new THREE.MeshStandardMaterial({
+  }) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  const metalMat = createStageMaterial(simpleRendering, {
     color: 0xd9e2ec,
     roughness: 0.25,
     metalness: 0.75,
-  });
-  const glassMat = new THREE.MeshStandardMaterial({
+  }) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  const glassMat = createStageMaterial(simpleRendering, {
     color: 0xffffff,
     roughness: 0.12,
     metalness: 0.1,
@@ -1033,7 +1096,7 @@ export function createCharacterRig(
 
   const visor = new THREE.Mesh(
     new THREE.BoxGeometry(0.42, 0.13, 0.14),
-    new THREE.MeshStandardMaterial({ color: 0x102033, roughness: 0.15, metalness: 0.8 }),
+    createStageMaterial(simpleRendering, { color: 0x102033, roughness: 0.15, metalness: 0.8 }),
   );
   visor.position.set(0, 0.9, -0.22);
   upperBodyGroup.add(visor);
@@ -1061,7 +1124,7 @@ export function createCharacterRig(
 
   const muzzlePoint = new THREE.Object3D();
   blasterGroup.add(muzzlePoint);
-  buildWeaponGeometry(blasterGroup, weapon, teamMat, metalMat, muzzlePoint);
+  buildWeaponGeometry(blasterGroup, weapon, teamMat, metalMat, muzzlePoint, simpleRendering);
 
   // Submerged Squid/Ripple form
   const squidGroup = new THREE.Group();
@@ -1086,6 +1149,8 @@ export function createCharacterRig(
   labelCanvas.height = 64;
   const labelTex = new THREE.CanvasTexture(labelCanvas);
   labelTex.colorSpace = THREE.SRGBColorSpace;
+  labelTex.generateMipmaps = false;
+  labelTex.minFilter = THREE.LinearFilter;
   const nameSprite = new THREE.Sprite(
     new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false }),
   );
@@ -1132,6 +1197,7 @@ export function createCharacterRig(
   let landingSquash = 0;
   let jumpStretch = 0;
   let currentScaleY = 1;
+  let staticPoseApplied = false;
 
   return {
     root,
@@ -1150,7 +1216,6 @@ export function createCharacterRig(
     shadowDisc,
     nameSprite,
     updateAnimation(dt: number, nowSec: number, params: CharacterAnimParams) {
-      const speed = Math.hypot(params.vx, params.vz);
       const submergedVisible = params.submerging && params.onOwnInk && params.grounded;
       humanoidGroup.visible = !submergedVisible;
       squidGroup.visible = submergedVisible;
@@ -1158,6 +1223,41 @@ export function createCharacterRig(
       // Ink level inside backpack tank
       inkLiquidMesh.scale.y = params.inkFrac;
       inkLiquidMesh.position.y = 0.08 + params.inkFrac * 0.24;
+
+      if (params.disableAnimation) {
+        if (!staticPoseApplied) {
+          leftHip.rotation.x = 0;
+          rightHip.rotation.x = 0;
+          leftArmGroup.rotation.set(0, 0, 0.12);
+          upperBodyGroup.rotation.set(0, 0, 0);
+          upperBodyGroup.position.y = 0.54;
+          humanoidGroup.position.y = 0;
+          humanoidGroup.scale.set(1, 1, 1);
+          blasterGroup.position.y = 0.32;
+          blasterGroup.rotation.x = 0;
+          fin.rotation.z = 0;
+          rippleRing.scale.setScalar(1);
+          shadowDisc.scale.setScalar(1.0);
+          staticPoseApplied = true;
+        }
+        // Keep minimal state clarity (hit flash & static special aura without pulsing trig)
+        for (const mat of [teamMat, uniformMat, skinMat]) {
+          if (params.hitFlash) {
+            mat.emissive.setHex(0xffffff);
+            mat.emissiveIntensity = 0.65;
+          } else if (params.specialActive) {
+            mat.emissive.setHex(TEAM_COLORS[params.team].num);
+            mat.emissiveIntensity = 0.35;
+          } else if (mat.emissiveIntensity !== 0) {
+            mat.emissive.setHex(0x000000);
+            mat.emissiveIntensity = 0;
+          }
+        }
+        return;
+      }
+      staticPoseApplied = false;
+
+      const speed = Math.hypot(params.vx, params.vz);
 
       // Landing / takeoff state transitions
       if (!wasGrounded && params.grounded) {
@@ -1258,17 +1358,21 @@ export function createCharacterRig(
       drawLabel(newName, newTeam, selfFlag);
     },
     setWeapon(newWeapon: WeaponId) {
-      buildWeaponGeometry(blasterGroup, newWeapon, teamMat, metalMat, muzzlePoint);
+      buildWeaponGeometry(blasterGroup, newWeapon, teamMat, metalMat, muzzlePoint, simpleRendering);
     },
     dispose() {
       labelTex.dispose();
+      const geos = new Set<THREE.BufferGeometry>();
+      const matSet = new Set<THREE.Material>();
       root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
+          geos.add(obj.geometry);
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => matSet.add(m));
+          else matSet.add(obj.material);
         }
       });
+      geos.forEach((g) => g.dispose());
+      matSet.forEach((m) => m.dispose());
     },
   };
 }
@@ -1283,22 +1387,23 @@ export interface FloatingWeaponShowcase {
 export function createFloatingWeaponShowcase(
   initialWeapon: WeaponId,
   initialTeam: TeamId,
+  simpleRendering = false,
 ): FloatingWeaponShowcase {
   const root = new THREE.Group();
   const holder = new THREE.Group();
   holder.scale.setScalar(2.05);
   root.add(holder);
 
-  const teamMat = new THREE.MeshStandardMaterial({
+  const teamMat = createStageMaterial(simpleRendering, {
     color: TEAM_COLORS[initialTeam].num,
     roughness: 0.28,
     metalness: 0.1,
-  });
-  const metalMat = new THREE.MeshStandardMaterial({
+  }) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+  const metalMat = createStageMaterial(simpleRendering, {
     color: 0xe2e8f0,
     roughness: 0.22,
     metalness: 0.78,
-  });
+  }) as THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   const dummyMuzzle = new THREE.Object3D();
   holder.add(dummyMuzzle);
 
@@ -1319,7 +1424,7 @@ export function createFloatingWeaponShowcase(
     const col = TEAM_COLORS[team].num;
     teamMat.color.setHex(col);
     (ring.material as THREE.MeshBasicMaterial).color.setHex(col);
-    buildWeaponGeometry(holder, weapon, teamMat, metalMat, dummyMuzzle);
+    buildWeaponGeometry(holder, weapon, teamMat, metalMat, dummyMuzzle, simpleRendering);
   };
   applyWeapon(initialWeapon, initialTeam);
 
@@ -1332,13 +1437,17 @@ export function createFloatingWeaponShowcase(
       holder.position.y = Math.sin(nowSec * 2.2) * 0.12;
     },
     dispose() {
+      const geos = new Set<THREE.BufferGeometry>();
+      const matSet = new Set<THREE.Material>();
       root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
+          geos.add(obj.geometry);
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => matSet.add(m));
+          else matSet.add(obj.material);
         }
       });
+      geos.forEach((g) => g.dispose());
+      matSet.forEach((m) => m.dispose());
     },
   };
 }
@@ -1346,8 +1455,8 @@ export function createFloatingWeaponShowcase(
 export interface UpperCeilingEntry {
   obs: ArenaObstacle;
   group: THREE.Group;
-  deckMaterials: THREE.MeshStandardMaterial[];
-  inkMat?: THREE.MeshPhysicalMaterial;
+  deckMaterials: THREE.Material[];
+  inkMat?: THREE.Material;
   currentOpacity: number;
 }
 
@@ -1369,10 +1478,14 @@ export function buildStageEnvironment(
   stage: StageSpec,
   maxAnisotropy: number,
   shadowsEnabled: boolean,
+  simpleRendering = false,
 ): BuiltCampusScene {
   const stageGroup = new THREE.Group();
   scene.add(stageGroup);
 
+  const effAniso = simpleRendering ? 1 : Math.min(4, maxAnisotropy);
+  const effShadows = shadowsEnabled && !simpleRendering;
+  const mats = new StageMaterialCache(simpleRendering);
   const disposables: Array<{ dispose: () => void }> = [];
   const halfW = stage.width * 0.5;
   const halfD = stage.depth * 0.5;
@@ -1380,83 +1493,79 @@ export function buildStageEnvironment(
   // Extended campus grounds placed cleanly below y=0 arena floor
   const outerGround = new THREE.Mesh(
     new THREE.PlaneGeometry(340, 340),
-    new THREE.MeshStandardMaterial({ color: 0x7cb868, roughness: 0.92, metalness: 0.0 }),
+    mats.get('outerGround', { color: 0x7cb868, roughness: 0.92, metalness: 0.0 }),
   );
   outerGround.rotation.x = -Math.PI / 2;
   outerGround.position.y = -0.1;
-  outerGround.receiveShadow = shadowsEnabled;
+  outerGround.receiveShadow = effShadows;
   stageGroup.add(outerGround);
 
   // Paved campus promenade (top at y = -0.04, strictly below y=0 floor)
   const promenade = new THREE.Mesh(
     new THREE.BoxGeometry(stage.width + 12, 0.08, stage.depth + 12),
-    new THREE.MeshStandardMaterial({ color: 0xbcc4ce, roughness: 0.85, metalness: 0.02 }),
+    mats.get('promenade', { color: 0xbcc4ce, roughness: 0.85, metalness: 0.02 }),
   );
   promenade.position.y = -0.08;
-  promenade.receiveShadow = shadowsEnabled;
+  promenade.receiveShadow = effShadows;
   stageGroup.add(promenade);
 
   // Playable Arena Floor per Stage Theme
   if (stage.theme === 'courtyard') {
-    const woodTex = makeWoodParquetTexture(maxAnisotropy, 6, 8);
-    const tileTex = makeCourtyardTileTexture(maxAnisotropy, 6, 8);
+    const woodTex = makeWoodParquetTexture(effAniso, 6, 8);
+    const tileTex = makeCourtyardTileTexture(effAniso, 6, 8);
     disposables.push(woodTex, tileTex);
 
     const artFloor = new THREE.Mesh(
       new THREE.PlaneGeometry(halfW, stage.depth),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, map: woodTex, roughness: 0.72, metalness: 0.04 }),
+      createStageMaterial(simpleRendering, { color: 0xffffff, map: woodTex, roughness: 0.72, metalness: 0.04 }),
     );
     artFloor.rotation.x = -Math.PI / 2;
     artFloor.position.set(-halfW / 2, 0, 0);
-    artFloor.receiveShadow = shadowsEnabled;
+    artFloor.receiveShadow = effShadows;
     stageGroup.add(artFloor);
 
     const courtyardFloor = new THREE.Mesh(
       new THREE.PlaneGeometry(halfW, stage.depth),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, map: tileTex, roughness: 0.82, metalness: 0.02 }),
+      createStageMaterial(simpleRendering, { color: 0xffffff, map: tileTex, roughness: 0.82, metalness: 0.02 }),
     );
     courtyardFloor.rotation.x = -Math.PI / 2;
     courtyardFloor.position.set(halfW / 2, 0, 0);
-    courtyardFloor.receiveShadow = shadowsEnabled;
+    courtyardFloor.receiveShadow = effShadows;
     stageGroup.add(courtyardFloor);
   } else if (stage.theme === 'indoor') {
     const isWaitingClassroom = stage.subtitle === 'チャット交流＆武器練習ルーム';
-    const woodTex = makeWoodParquetTexture(maxAnisotropy, 10, 8);
+    const woodTex = makeWoodParquetTexture(effAniso, 10, 8);
     disposables.push(woodTex);
     if (isWaitingClassroom) {
-      const tileTex = makeCourtyardTileTexture(maxAnisotropy, 5, 6);
+      const tileTex = makeCourtyardTileTexture(effAniso, 5, 6);
       disposables.push(tileTex);
 
-      // West: Classroom wood floor (x in [-18, 2])
       const classFloor = new THREE.Mesh(
         new THREE.PlaneGeometry(20, stage.depth),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, map: woodTex, roughness: 0.65, metalness: 0.04 }),
+        createStageMaterial(simpleRendering, { color: 0xffffff, map: woodTex, roughness: 0.65, metalness: 0.04 }),
       );
       classFloor.rotation.x = -Math.PI / 2;
       classFloor.position.set(-8, 0, 0);
-      classFloor.receiveShadow = shadowsEnabled;
+      classFloor.receiveShadow = effShadows;
       stageGroup.add(classFloor);
 
-      // East: Adjacent weapon practice tile floor (x in [2, 18])
       const pracFloor = new THREE.Mesh(
         new THREE.PlaneGeometry(16, stage.depth),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, map: tileTex, roughness: 0.78, metalness: 0.02 }),
+        createStageMaterial(simpleRendering, { color: 0xffffff, map: tileTex, roughness: 0.78, metalness: 0.02 }),
       );
       pracFloor.rotation.x = -Math.PI / 2;
       pracFloor.position.set(10, 0, 0);
-      pracFloor.receiveShadow = shadowsEnabled;
+      pracFloor.receiveShadow = effShadows;
       stageGroup.add(pracFloor);
 
-      // Dividing threshold line
       const threshold = new THREE.Mesh(
         new THREE.PlaneGeometry(0.45, 7.6),
-        new THREE.MeshStandardMaterial({ color: 0xffb703, roughness: 0.4 }),
+        mats.get('threshold', { color: 0xffb703, roughness: 0.4 }),
       );
       threshold.rotation.x = -Math.PI / 2;
       threshold.position.set(2.0, 0.014, 0);
       stageGroup.add(threshold);
 
-      // Zone signs high above classroom & practice room (never blocking center view)
       const classSign = makeSignSprite('教室 (チャット空間·武器OFF)', '#00b4d8');
       disposables.push(classSign.tex);
       classSign.sprite.scale.set(4.8, 1.05, 1);
@@ -1471,85 +1580,104 @@ export function buildStageEnvironment(
     } else {
       const floor = new THREE.Mesh(
         new THREE.PlaneGeometry(stage.width, stage.depth),
-        new THREE.MeshStandardMaterial({ color: 0xffffff, map: woodTex, roughness: 0.68, metalness: 0.05 }),
+        createStageMaterial(simpleRendering, { color: 0xffffff, map: woodTex, roughness: 0.68, metalness: 0.05 }),
       );
       floor.rotation.x = -Math.PI / 2;
-      floor.receiveShadow = shadowsEnabled;
+      floor.receiveShadow = effShadows;
       stageGroup.add(floor);
 
-      // Central School Corridor Carpet Strip
       const corridorStrip = new THREE.Mesh(
         new THREE.PlaneGeometry(stage.width, 6.2),
-        new THREE.MeshStandardMaterial({ color: 0x3a6e7c, roughness: 0.85 }),
+        mats.get('corridorStrip', { color: 0x3a6e7c, roughness: 0.85 }),
       );
       corridorStrip.rotation.x = -Math.PI / 2;
       corridorStrip.position.y = 0.008;
       stageGroup.add(corridorStrip);
     }
   } else if (stage.theme === 'gym') {
-    const gymTex = makeGymCourtTexture(maxAnisotropy);
+    const gymTex = makeGymCourtTexture(effAniso);
     disposables.push(gymTex);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(stage.width, stage.depth),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, map: gymTex, roughness: 0.55, metalness: 0.05 }),
+      createStageMaterial(simpleRendering, { color: 0xffffff, map: gymTex, roughness: 0.55, metalness: 0.05 }),
     );
     floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = shadowsEnabled;
+    floor.receiveShadow = effShadows;
     stageGroup.add(floor);
   } else if (stage.theme === 'grounds') {
-    const groundsTex = makeGroundsTexture(maxAnisotropy);
+    const groundsTex = makeGroundsTexture(effAniso);
     disposables.push(groundsTex);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(stage.width, stage.depth),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, map: groundsTex, roughness: 0.9, metalness: 0.0 }),
+      createStageMaterial(simpleRendering, { color: 0xffffff, map: groundsTex, roughness: 0.9, metalness: 0.0 }),
     );
     floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = shadowsEnabled;
+    floor.receiveShadow = effShadows;
     stageGroup.add(floor);
   } else {
-    // mega_campus unified 108x80 map floor
-    const megaTex = makeMegaCampusFloorTexture(maxAnisotropy);
+    const megaTex = makeMegaCampusFloorTexture(effAniso);
     disposables.push(megaTex);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(stage.width, stage.depth),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, map: megaTex, roughness: 0.78, metalness: 0.02 }),
+      createStageMaterial(simpleRendering, { color: 0xffffff, map: megaTex, roughness: 0.78, metalness: 0.02 }),
     );
     floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = shadowsEnabled;
+    floor.receiveShadow = effShadows;
     stageGroup.add(floor);
   }
 
   // Central campus emblem ring (raised slightly so no z-fighting)
   const emblemRing = new THREE.Mesh(
-    new THREE.RingGeometry(3.4, 3.85, 48),
-    new THREE.MeshStandardMaterial({ color: 0xe9c46a, roughness: 0.6, side: THREE.DoubleSide }),
+    new THREE.RingGeometry(3.4, 3.85, 36),
+    mats.get('emblemRing', { color: 0xe9c46a, roughness: 0.6, side: THREE.DoubleSide }),
   );
   emblemRing.rotation.x = -Math.PI / 2;
   emblemRing.position.y = 0.012;
   stageGroup.add(emblemRing);
 
-  // Dynamic Glossy Wet-Ink Turf Canvas Overlay
+  // Dynamic Wet-Ink Turf Canvas Overlay (mipmap generation disabled so dynamic uploads never stall GPU)
   const turfCanvas = document.createElement('canvas');
-  turfCanvas.width = stage.id === 'mega_campus' ? 1024 : 768;
-  turfCanvas.height = stage.id === 'mega_campus' ? 768 : 576;
+  turfCanvas.width = simpleRendering
+    ? stage.id === 'mega_campus'
+      ? 640
+      : 512
+    : stage.id === 'mega_campus'
+      ? 1024
+      : 768;
+  turfCanvas.height = simpleRendering
+    ? stage.id === 'mega_campus'
+      ? 480
+      : 384
+    : stage.id === 'mega_campus'
+      ? 768
+      : 576;
   const turfTexture = new THREE.CanvasTexture(turfCanvas);
   turfTexture.colorSpace = THREE.SRGBColorSpace;
-  turfTexture.anisotropy = maxAnisotropy;
+  turfTexture.generateMipmaps = false;
+  turfTexture.minFilter = THREE.LinearFilter;
+  turfTexture.anisotropy = effAniso;
   disposables.push(turfTexture);
 
-  const turfOverlayMat = new THREE.MeshPhysicalMaterial({
-    map: turfTexture,
-    transparent: true,
-    roughness: 0.24,
-    metalness: 0.02,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.18,
-    envMapIntensity: 0.55,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
+  const turfOverlayMat: THREE.Material = simpleRendering
+    ? new THREE.MeshBasicMaterial({
+        map: turfTexture,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    : new THREE.MeshStandardMaterial({
+        map: turfTexture,
+        transparent: true,
+        roughness: 0.28,
+        metalness: 0.02,
+        envMapIntensity: 0.4,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
   const turfOverlayMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(stage.width, stage.depth),
     turfOverlayMat,
@@ -1557,12 +1685,12 @@ export function buildStageEnvironment(
   turfOverlayMesh.rotation.x = -Math.PI / 2;
   turfOverlayMesh.position.y = 0.03;
   turfOverlayMesh.renderOrder = 1;
-  turfOverlayMesh.receiveShadow = shadowsEnabled;
+  turfOverlayMesh.receiveShadow = effShadows;
   stageGroup.add(turfOverlayMesh);
 
   // Perimeter Boundary Curbs / Safety Walls
-  const curbMat = new THREE.MeshStandardMaterial({ color: 0x455a64, roughness: 0.78 });
-  const railMat = new THREE.MeshStandardMaterial({ color: 0xf4a261, roughness: 0.45, metalness: 0.25 });
+  const curbMat = mats.get('curb', { color: 0x455a64, roughness: 0.78 });
+  const railMat = mats.get('curbRail', { color: 0xf4a261, roughness: 0.45, metalness: 0.25 });
   const borderConfigs: Array<[number, number, number, number]> = [
     [0, -halfD - 0.35, stage.width + 1.4, 0.7],
     [0, halfD + 0.35, stage.width + 1.4, 0.7],
@@ -1572,7 +1700,7 @@ export function buildStageEnvironment(
   for (const [bx, bz, bw, bd] of borderConfigs) {
     const curb = new THREE.Mesh(new THREE.BoxGeometry(bw, 1.0, bd), curbMat);
     curb.position.set(bx, 0.5, bz);
-    curb.receiveShadow = shadowsEnabled;
+    curb.receiveShadow = effShadows;
     stageGroup.add(curb);
 
     const rail = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.99, 0.16, bd * 0.99), railMat);
@@ -1584,10 +1712,10 @@ export function buildStageEnvironment(
   const upperCeilings: UpperCeilingEntry[] = [];
   const upperCeilingByObsId = new Map<string, UpperCeilingEntry>();
   for (const obs of stage.obstacles) {
-    const obsGroup = buildObstacleGroup(obs, shadowsEnabled);
+    const obsGroup = buildObstacleGroup(obs, effShadows, simpleRendering, mats);
     stageGroup.add(obsGroup);
     if (obs.kind === 'upper_floor') {
-      const deckMaterials = (obsGroup.userData.ceilingMaterials as THREE.MeshStandardMaterial[]) ?? [];
+      const deckMaterials = (obsGroup.userData.ceilingMaterials as THREE.Material[]) ?? [];
       const entry: UpperCeilingEntry = {
         obs,
         group: obsGroup,
@@ -1599,7 +1727,7 @@ export function buildStageEnvironment(
     }
   }
 
-  // Optional 2F Upper-Floor Glossy Ink Canvas Overlay (individual material per deck so local ceiling fade stays isolated)
+  // Optional 2F Upper-Floor Ink Canvas Overlay (individual material per deck so local ceiling fade stays isolated)
   let upperTurfCanvas: HTMLCanvasElement | undefined;
   let upperTurfTexture: THREE.CanvasTexture | undefined;
   if (stage.upperFloorY !== undefined) {
@@ -1608,24 +1736,33 @@ export function buildStageEnvironment(
     upperTurfCanvas.height = turfCanvas.height;
     upperTurfTexture = new THREE.CanvasTexture(upperTurfCanvas);
     upperTurfTexture.colorSpace = THREE.SRGBColorSpace;
-    upperTurfTexture.anisotropy = maxAnisotropy;
+    upperTurfTexture.generateMipmaps = false;
+    upperTurfTexture.minFilter = THREE.LinearFilter;
+    upperTurfTexture.anisotropy = effAniso;
     disposables.push(upperTurfTexture);
 
     for (const obs of stage.obstacles) {
       if (obs.kind !== 'upper_floor') continue;
-      const upperInkMat = new THREE.MeshPhysicalMaterial({
-        map: upperTurfTexture,
-        transparent: true,
-        roughness: 0.24,
-        metalness: 0.02,
-        clearcoat: 0.65,
-        clearcoatRoughness: 0.18,
-        envMapIntensity: 0.55,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      });
+      const upperInkMat: THREE.Material = simpleRendering
+        ? new THREE.MeshBasicMaterial({
+            map: upperTurfTexture,
+            transparent: true,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          })
+        : new THREE.MeshStandardMaterial({
+            map: upperTurfTexture,
+            transparent: true,
+            roughness: 0.28,
+            metalness: 0.02,
+            envMapIntensity: 0.4,
+            depthWrite: false,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          });
       const geo = new THREE.PlaneGeometry(obs.width, obs.depth);
       const posAttr = geo.attributes.position;
       const uvAttr = geo.attributes.uv;
@@ -1643,7 +1780,7 @@ export function buildStageEnvironment(
       upperMesh.rotation.x = -Math.PI / 2;
       upperMesh.position.set(obs.x, obs.height + 0.025, obs.z);
       upperMesh.renderOrder = 2;
-      upperMesh.receiveShadow = shadowsEnabled;
+      upperMesh.receiveShadow = effShadows;
       stageGroup.add(upperMesh);
 
       const entry = upperCeilingByObsId.get(obs.id);
@@ -1654,8 +1791,10 @@ export function buildStageEnvironment(
   }
 
   // Surrounding Shiba-Kashiwa Campus Landmarks faithfully arranged outside arena footprint (PDF Pages 1-2)
-  const creamFacade = makeFacadeWindowTexture(maxAnisotropy, '#f2ece1');
-  const warmFacade = makeFacadeWindowTexture(maxAnisotropy, '#eadbc8');
+  const creamFacade = makeFacadeWindowTexture(effAniso, '#f2ece1');
+  const warmFacade = makeFacadeWindowTexture(effAniso, '#eadbc8');
+  const creamFacadeMat = createStageMaterial(simpleRendering, { color: 0xffffff, map: creamFacade, roughness: 0.72 });
+  const warmFacadeMat = createStageMaterial(simpleRendering, { color: 0xffffff, map: warmFacade, roughness: 0.72 });
   disposables.push(creamFacade, warmFacade);
 
   const addBuilding = (
@@ -1666,7 +1805,7 @@ export function buildStageEnvironment(
     d: number,
     rotY: number,
     roofColor: number,
-    tex: THREE.CanvasTexture,
+    bodyMat: THREE.Material,
     hasPitchedRoof = false,
     label?: string,
   ) => {
@@ -1674,25 +1813,17 @@ export function buildStageEnvironment(
     g.position.set(x, 0, z);
     g.rotation.y = rotY;
 
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(w, h, d),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, map: tex, roughness: 0.72 }),
-    );
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), bodyMat);
     body.position.y = h / 2;
     g.add(body);
 
-    const trim = new THREE.Mesh(
-      new THREE.BoxGeometry(w + 0.5, 0.6, d + 0.5),
-      new THREE.MeshStandardMaterial({ color: roofColor, roughness: 0.65 }),
-    );
+    const roofMat = mats.get(`roof-${roofColor}`, { color: roofColor, roughness: 0.62 });
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.5, 0.6, d + 0.5), roofMat);
     trim.position.y = h + 0.3;
     g.add(trim);
 
     if (hasPitchedRoof) {
-      const roof = new THREE.Mesh(
-        new THREE.ConeGeometry(Math.max(w, d) * 0.72, 4.2, 4),
-        new THREE.MeshStandardMaterial({ color: roofColor, roughness: 0.58 }),
-      );
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(w, d) * 0.72, 4.2, 4), roofMat);
       roof.rotation.y = Math.PI / 4;
       roof.position.y = h + 2.6;
       g.add(roof);
@@ -1712,22 +1843,22 @@ export function buildStageEnvironment(
   const padZ = halfD + 10;
 
   // PDF Page 1-2 Outer Campus Landmarks
-  addBuilding(-padX - 4, 0, 12, 13, stage.depth * 0.85, 0, 0x5c6b73, creamFacade, false, '中央棟');
-  addBuilding(-padX + 2, padZ + 2, 14, 10, 14, 0.18, 0x6b705c, warmFacade, true, '図書館');
-  addBuilding(-padX - 6, -padZ + 4, 9, 7, 11, 0, 0x6b705c, warmFacade, true, 'クラブ棟');
-  addBuilding(-12, padZ + 4, 22, 11, 12, 0, 0x7a6c5d, creamFacade, false, 'ホール棟');
-  addBuilding(padX + 4, 4, 12, 19, stage.depth * 0.82, 0, 0x455a64, creamFacade, false, '高校棟');
-  addBuilding(padX + 19, -4, 14, 7.5, 18, -0.15, 0x3b82f6, creamFacade, true, 'プール');
-  addBuilding(padX - 6, padZ + 8, 16, 9, 12, 0, 0x6b705c, warmFacade, true, '小体育館');
-  addBuilding(padX - 8, padZ + 24, 12, 5.5, 9, 0, 0x7c4f2b, warmFacade, true, '弓道場');
-  addBuilding(-8, -padZ - 3, 22, 6.5, 10, -0.06, 0xc97b53, warmFacade, false, 'カフェテリア');
-  addBuilding(14, -padZ - 4, 10, 8.5, 10, Math.PI / 4, 0x52796f, creamFacade, true, '交流館');
-  addBuilding(padX + 2, -padZ - 4, 20, 11, 18, -0.35, 0x6c757d, warmFacade, true, '大体育館');
+  addBuilding(-padX - 4, 0, 12, 13, stage.depth * 0.85, 0, 0x5c6b73, creamFacadeMat, false, '中央棟');
+  addBuilding(-padX + 2, padZ + 2, 14, 10, 14, 0.18, 0x6b705c, warmFacadeMat, true, '図書館');
+  addBuilding(-padX - 6, -padZ + 4, 9, 7, 11, 0, 0x6b705c, warmFacadeMat, true, 'クラブ棟');
+  addBuilding(-12, padZ + 4, 22, 11, 12, 0, 0x7a6c5d, creamFacadeMat, false, 'ホール棟');
+  addBuilding(padX + 4, 4, 12, 19, stage.depth * 0.82, 0, 0x455a64, creamFacadeMat, false, '高校棟');
+  addBuilding(padX + 19, -4, 14, 7.5, 18, -0.15, 0x3b82f6, creamFacadeMat, true, 'プール');
+  addBuilding(padX - 6, padZ + 8, 16, 9, 12, 0, 0x6b705c, warmFacadeMat, true, '小体育館');
+  addBuilding(padX - 8, padZ + 24, 12, 5.5, 9, 0, 0x7c4f2b, warmFacadeMat, true, '弓道場');
+  addBuilding(-8, -padZ - 3, 22, 6.5, 10, -0.06, 0xc97b53, warmFacadeMat, false, 'カフェテリア');
+  addBuilding(14, -padZ - 4, 10, 8.5, 10, Math.PI / 4, 0x52796f, creamFacadeMat, true, '交流館');
+  addBuilding(padX + 2, -padZ - 4, 20, 11, 18, -0.35, 0x6c757d, warmFacadeMat, true, '大体育館');
 
   // Southern 2nd / 3rd Ground athletic fields (PDF Page 1)
   const southGround = new THREE.Mesh(
     new THREE.PlaneGeometry(stage.width + 24, 34),
-    new THREE.MeshStandardMaterial({ color: 0xd6b88e, roughness: 0.92 }),
+    mats.get('southGround', { color: 0xd6b88e, roughness: 0.92 }),
   );
   southGround.rotation.x = -Math.PI / 2;
   southGround.position.set(0, -0.07, padZ + 34);
@@ -1737,7 +1868,6 @@ export function buildStageEnvironment(
   g3Sign.sprite.position.set(0, 5.5, padZ + 34);
   stageGroup.add(g3Sign.sprite);
 
-  // If mega_campus, place floating signs above each indoor wing & ground area
   if (stage.id === 'mega_campus') {
     const zoneSigns: Array<[number, number, number, string, string]> = [
       [-34, 8.2, 6, '中央棟・美術室 (1F/2F)', '#ff5a1f'],
@@ -1761,20 +1891,20 @@ export function buildStageEnvironment(
   tower.position.set(padX + 2, 19.6, 0);
   const towerBox = new THREE.Mesh(
     new THREE.BoxGeometry(3.6, 5.2, 3.6),
-    new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.6 }),
+    mats.get('cream', { color: 0xf4efe6, roughness: 0.6 }),
   );
   towerBox.position.y = 2.6;
   tower.add(towerBox);
   const clockFace = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.15, 1.15, 0.2, 18),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 }),
+    new THREE.CylinderGeometry(1.15, 1.15, 0.2, 16),
+    mats.get('clockFace', { color: 0xffffff, roughness: 0.3 }),
   );
   clockFace.rotation.z = Math.PI / 2;
   clockFace.position.set(-1.85, 3.1, 0);
   tower.add(clockFace);
   const clockRim = new THREE.Mesh(
-    new THREE.TorusGeometry(1.15, 0.12, 8, 22),
-    new THREE.MeshStandardMaterial({ color: 0x2b3a4a, roughness: 0.35, metalness: 0.6 }),
+    new THREE.TorusGeometry(1.15, 0.12, 8, 18),
+    mats.get('clockRim', { color: 0x2b3a4a, roughness: 0.35, metalness: 0.6 }),
   );
   clockRim.rotation.y = Math.PI / 2;
   clockRim.position.set(-1.92, 3.1, 0);
@@ -1798,10 +1928,10 @@ export function buildStageEnvironment(
     }
   }
 
-  const trunkGeo = new THREE.CylinderGeometry(0.28, 0.4, 2.6, 8);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4c35, roughness: 0.9 });
-  const crownGeo = new THREE.DodecahedronGeometry(1.85, 1);
-  const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+  const trunkGeo = new THREE.CylinderGeometry(0.28, 0.4, 2.6, 6);
+  const trunkMat = mats.get('treeTrunk', { color: 0x6b4c35, roughness: 0.9 });
+  const crownGeo = new THREE.DodecahedronGeometry(1.85, simpleRendering ? 0 : 1);
+  const crownMat = mats.get('treeCrown', { color: 0xffffff, roughness: 0.85 });
 
   const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treePositions.length);
   const crowns = new THREE.InstancedMesh(crownGeo, crownMat, treePositions.length);
@@ -1843,15 +1973,19 @@ export function buildStageEnvironment(
     dispose() {
       scene.remove(stageGroup);
       disposables.forEach((d) => d.dispose());
+      const geos = new Set<THREE.BufferGeometry>();
+      const matSet = new Set<THREE.Material>();
       stageGroup.traverse((obj) => {
         if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
-          obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
+          geos.add(obj.geometry);
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => matSet.add(m));
+          else matSet.add(obj.material);
         } else if (obj instanceof THREE.Sprite) {
-          obj.material.dispose();
+          matSet.add(obj.material);
         }
       });
+      geos.forEach((g) => g.dispose());
+      matSet.forEach((m) => m.dispose());
     },
   };
 }

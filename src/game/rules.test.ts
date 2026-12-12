@@ -9,26 +9,36 @@ import {
   TEAM_COLORS,
   TurfGrid,
   applyActiveTeamPalette,
+  applyGraphicsPreset,
   areAllHumansReady,
   assignBalancedTeam,
   buildCpuMembers,
   canDamagePlayersInPhase,
   canFireInWaitingRoom,
+  coalescePaintTuple,
   decideCpuAction,
+  decodeTurfRle,
   determineWinner,
+  encodeTurfRle,
   formatInputBindingLabel,
   generateRoomCode,
+  getGraphicsProfile,
   getSupportHeightAt,
   isControlActionHeld,
   isPointBlockedByObstacle,
   matchesControlBinding,
   normalizeRoomCode,
+  packPlayerTuple,
+  parseControlSettings,
   pickRandomTeamPalette,
   randomizeTeamsForMatch,
   resolveObstacleCollision,
+  roundNetFloat,
   selectNextHost,
+  selectQuickPlayAction,
   shouldFadeCeilingForView,
   stepPlayerState,
+  type CompactPaintTuple,
 } from './rules';
 import { STAGE_LIST, WAITING_CLASSROOM_STAGE, getStageSpec } from './stages';
 import type { PlayerState, RosterMember } from './types';
@@ -394,4 +404,110 @@ test('Control settings allow remapping shooting from MouseLeft to keyboard keys'
   assert.equal(formatInputBindingLabel('MouseLeft'), '左クリック');
 });
 
+test('Graphics lightweight presets and settings parsing preserve defaults and compute profile', () => {
+  const legacyParsed = parseControlSettings(JSON.stringify({ shoot: 'KeyJ' }));
+  assert.equal(legacyParsed.shoot, 'KeyJ');
+  assert.equal(legacyParsed.simpleRendering, false);
+  assert.equal(legacyParsed.disablePlayerAnimation, false);
+
+  const light = applyGraphicsPreset(legacyParsed, 'light');
+  assert.equal(light.shoot, 'KeyJ');
+  assert.equal(light.simpleRendering, true);
+  assert.equal(light.disablePlayerAnimation, true);
+
+  const lightProfile = getGraphicsProfile(light, false);
+  assert.equal(lightProfile.simpleRendering, true);
+  assert.equal(lightProfile.disablePlayerAnimation, true);
+  assert.equal(lightProfile.shadowsEnabled, false);
+  assert.equal(lightProfile.pixelRatioCap, 1);
+
+  const restored = applyGraphicsPreset(light, 'standard');
+  assert.equal(restored.simpleRendering, false);
+  assert.equal(restored.disablePlayerAnimation, false);
+  const stdProfile = getGraphicsProfile(restored, false);
+  assert.equal(stdProfile.shadowsEnabled, true);
+  assert.equal(stdProfile.pixelRatioCap, 1.5);
+});
+
+test('Quick Play only creates a new room when no open room below player cap exists', () => {
+  // Slot 0 unavailable (e.g., closed), Slot 1 open (2/8) -> MUST join Slot 1, never create Slot 0
+  const decJoinOverCreate = selectQuickPlayAction([
+    { slot: 0, status: 'unavailable' },
+    { slot: 1, status: 'open', humanCount: 2, maxPlayers: 8 },
+    { slot: 2, status: 'unavailable' },
+  ]);
+  assert.deepEqual(decJoinOverCreate, { action: 'join', slot: 1 });
+
+  // Slot 0 full (8/8), Slot 1 open (5/8) -> MUST join Slot 1
+  const decSkipFull = selectQuickPlayAction([
+    { slot: 0, status: 'full', humanCount: 8, maxPlayers: 8 },
+    { slot: 1, status: 'open', humanCount: 5, maxPlayers: 8 },
+    { slot: 2, status: 'unavailable' },
+  ]);
+  assert.deepEqual(decSkipFull, { action: 'join', slot: 1 });
+
+  // Multiple open rooms -> joins the more populated open room so players match together
+  const decPreferPopulated = selectQuickPlayAction([
+    { slot: 0, status: 'open', humanCount: 1, maxPlayers: 8 },
+    { slot: 1, status: 'open', humanCount: 4, maxPlayers: 8 },
+  ]);
+  assert.deepEqual(decPreferPopulated, { action: 'join', slot: 1 });
+
+  // Slot 0 & 1 full (8/8) and no open rooms -> NOW creates Slot 2
+  const decCreateWhenFull = selectQuickPlayAction([
+    { slot: 0, status: 'full', humanCount: 8, maxPlayers: 8 },
+    { slot: 1, status: 'full', humanCount: 8, maxPlayers: 8 },
+    { slot: 2, status: 'unavailable' },
+  ]);
+  assert.deepEqual(decCreateWhenFull, { action: 'create', slot: 2 });
+
+  // Zero rooms exist yet -> creates Slot 0
+  const decFirstRoom = selectQuickPlayAction([
+    { slot: 0, status: 'unavailable' },
+    { slot: 1, status: 'unavailable' },
+  ]);
+  assert.deepEqual(decFirstRoom, { action: 'create', slot: 0 });
+
+  // All rooms full -> all_full
+  const decAllFull = selectQuickPlayAction([
+    { slot: 0, status: 'full', humanCount: 8, maxPlayers: 8 },
+    { slot: 1, status: 'full', humanCount: 8, maxPlayers: 8 },
+  ]);
+  assert.deepEqual(decAllFull, { action: 'all_full' });
+});
+
+test('Online network RLE compression, paint coalescing, and compact player packing reduce bandwidth cleanly', () => {
+  const stage = getStageSpec('chuo_courtyard');
+  const turf = new TurfGrid(stage);
+  turf.reset(stage);
+  turf.paintCircle(0, 0, 3.2, 'orange', 0);
+  turf.paintCircle(8, -4, 2.5, 'cyan', 0);
+
+  const rle = encodeTurfRle(turf.cells);
+  assert.ok(rle.length < turf.cells.length * 0.25, `Expected strong RLE compression, got ${rle.length} vs ${turf.cells.length}`);
+  const decoded = decodeTurfRle(rle, turf.cells.length);
+  assert.deepEqual(decoded, turf.cells);
+
+  // applySnapshotIfChanged returns false on identical snapshot and true only when modified
+  const targetTurf = new TurfGrid(stage);
+  targetTurf.reset(stage);
+  assert.equal(targetTurf.applySnapshotIfChanged(decoded), true);
+  assert.equal(targetTurf.applySnapshotIfChanged(decoded), false);
+
+  // Coalesce nearby same-team splats on the same floor into a single entry
+  const queue: CompactPaintTuple[] = [];
+  coalescePaintTuple(queue, 1.2345, 0, 2.3456, 1.4, 'orange');
+  coalescePaintTuple(queue, 1.35, 0.05, 2.45, 1.75, 'orange');
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0][3], 1.75);
+  coalescePaintTuple(queue, 1.35, 0, 2.45, 1.4, 'cyan');
+  assert.equal(queue.length, 2);
+
+  const p = makePlayer({ x: 3.14159, y: 0, z: -2.71828, submerging: true, alive: true, splats: 2 });
+  const tuple = packPlayerTuple(p);
+  assert.equal(tuple[1], roundNetFloat(3.14159));
+  assert.equal(tuple[3], -2.72);
+  assert.equal((tuple[12] & 2) !== 0, true);
+  assert.equal((tuple[12] & 8) !== 0, true);
+});
 

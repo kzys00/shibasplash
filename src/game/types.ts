@@ -52,6 +52,14 @@ export interface CpuAiOrder {
 
 export type InputBinding = 'MouseLeft' | 'MouseRight' | string;
 
+export interface GraphicsProfile {
+  simpleRendering: boolean;
+  disablePlayerAnimation: boolean;
+  pixelRatioCap: number;
+  shadowsEnabled: boolean;
+  turfScale: number;
+}
+
 export interface ControlSettings {
   shoot: InputBinding;
   shootAlt: InputBinding | null;
@@ -62,6 +70,8 @@ export interface ControlSettings {
   special: InputBinding;
   nice: InputBinding;
   mouseSensitivity: number;
+  simpleRendering: boolean;
+  disablePlayerAnimation: boolean;
 }
 
 export type StageId =
