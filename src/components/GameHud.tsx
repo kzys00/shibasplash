@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bomb, Flame, MessageSquare, Pause, Send, Sparkles, Volume2, VolumeX } from 'lucide-react';
-import { BOMB_INK_COST } from '../game/rules';
-import type { ChatMessage, HudSnapshot } from '../game/types';
+import { BOMB_INK_COST, formatInputBindingLabel } from '../game/rules';
+import type { ChatMessage, ControlSettings, HudSnapshot } from '../game/types';
 import { getWeaponSpec } from '../game/weapons';
 
 interface GameHudProps {
   hud: HudSnapshot;
+  controls: ControlSettings;
+  aiError?: string | null;
+  onDismissAiError?: () => void;
   chatMessages: ChatMessage[];
   muted: boolean;
   onToggleMute: () => void;
@@ -22,6 +25,9 @@ interface GameHudProps {
 
 export function GameHud({
   hud,
+  controls,
+  aiError,
+  onDismissAiError,
   chatMessages,
   muted,
   onToggleMute,
@@ -207,6 +213,24 @@ export function GameHud({
             />
           </div>
         </div>
+
+        {aiError && (
+          <div
+            role="alert"
+            className="mx-auto flex items-center gap-2 rounded-xl border-2 border-[#102033] bg-[#ffe4e6] px-3 py-1 text-xs font-black text-[#9f1239] shadow-[0_3px_0_#102033] pointer-events-auto"
+          >
+            <span>Gemini CPUエラー: {aiError}</span>
+            {onDismissAiError && (
+              <button
+                type="button"
+                onClick={onDismissAiError}
+                className="cursor-pointer rounded bg-[#9f1239] px-1.5 py-0.5 text-[10px] text-white"
+              >
+                閉じる
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Left-side Compact Sub/Special/Nice Actions + Kill Feed (below top card) */}
@@ -224,7 +248,7 @@ export function GameHud({
             }`}
           >
             <Bomb className="w-3.5 h-3.5 text-[#ff5a1f]" />
-            <span>[E] ボム</span>
+            <span>[{formatInputBindingLabel(controls.bomb)}] ボム</span>
           </button>
 
           <button
@@ -246,7 +270,9 @@ export function GameHud({
           >
             <Flame className="w-3.5 h-3.5" />
             <span className="tabular-nums">
-              {hud.localSpecialActive ? 'SP発動中!' : `[R] SP ${hud.localSpecial}%`}
+              {hud.localSpecialActive
+                ? 'SP発動中!'
+                : `[${formatInputBindingLabel(controls.special)}] SP ${hud.localSpecial}%`}
             </span>
           </button>
 
@@ -260,7 +286,7 @@ export function GameHud({
             className="flex cursor-pointer items-center gap-1 rounded-lg border-2 border-[#102033] bg-[#00b4d8] px-2 py-1 text-[11px] font-black text-white shadow-[0_2px_0_#102033] hover:bg-[#19c4e6]"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>[C] ナイス!</span>
+            <span>[{formatInputBindingLabel(controls.nice)}] ナイス!</span>
           </button>
         </div>
 

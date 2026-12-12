@@ -5,10 +5,11 @@ import { getWeaponSpec } from '../game/weapons';
 interface PauseModalProps {
   onResume: () => void;
   onRestart: () => void;
+  onOpenControls: () => void;
   onTitle: () => void;
 }
 
-export function PauseModal({ onResume, onRestart, onTitle }: PauseModalProps) {
+export function PauseModal({ onResume, onRestart, onOpenControls, onTitle }: PauseModalProps) {
   return (
     <div
       className="fixed inset-0 z-30 flex items-center justify-center p-4"
@@ -26,6 +27,14 @@ export function PauseModal({ onResume, onRestart, onTitle }: PauseModalProps) {
             className="w-full cursor-pointer rounded-xl border-3 border-[#102033] bg-[#ff5a1f] px-4 py-3 text-base font-black text-white shadow-[0_4px_0_#102033]"
           >
             ゲーム再開
+          </button>
+          <button
+            type="button"
+            data-open-controls="true"
+            onClick={onOpenControls}
+            className="w-full cursor-pointer rounded-xl border-3 border-[#102033] bg-[#00b4d8] px-4 py-3 text-base font-black text-white shadow-[0_4px_0_#102033]"
+          >
+            操作設定（キー変更）
           </button>
           <button
             type="button"
@@ -67,13 +76,15 @@ export function ResultModal({ hud, isHost, onPlayAgain, onTitle }: ResultModalPr
     return () => window.clearTimeout(id);
   }, []);
 
+  const manyPlayers = hud.scoreboard.length > 4;
+
   return (
     <div
       className="fixed inset-0 z-30 flex items-center justify-center p-4"
       style={{ backgroundColor: 'rgba(16, 32, 51, 0.68)' }}
     >
       <div
-        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border-4 border-[#102033] p-6 shadow-[0_10px_0_#102033]"
+        className={`w-full ${manyPlayers ? 'max-w-2xl' : 'max-w-lg'} max-h-[92vh] overflow-y-auto rounded-2xl border-4 border-[#102033] p-5 sm:p-6 shadow-[0_10px_0_#102033]`}
         style={{ backgroundColor: '#fffdf7' }}
       >
         <div className="text-center mb-4">
@@ -118,28 +129,28 @@ export function ResultModal({ hud, isHost, onPlayAgain, onTitle }: ResultModalPr
         </div>
 
         {/* Scoreboard */}
-        <div className="space-y-1.5 mb-5">
+        <div className={`${manyPlayers ? 'grid grid-cols-1 sm:grid-cols-2 gap-2' : 'space-y-1.5'} mb-5`}>
           {hud.scoreboard.map((row) => (
             <div
               key={row.id}
-              className="flex items-center justify-between rounded-xl border-2 border-[#102033] px-3.5 py-2 text-sm font-bold text-[#102033]"
+              className="flex items-center justify-between rounded-xl border-2 border-[#102033] px-3 py-2 text-sm font-bold text-[#102033]"
               style={{
                 backgroundColor: palette[row.team].tintRgba,
               }}
             >
-              <div className="flex flex-col">
+              <div className="flex flex-col min-w-0">
                 <div className="flex items-center gap-2">
                   <span
-                    className="h-3 w-3 rounded-sm border border-[#102033]"
+                    className="h-3 w-3 rounded-sm border border-[#102033] shrink-0"
                     style={{ backgroundColor: palette[row.team].hex }}
                   />
-                  <span className="font-black">{row.name}</span>
+                  <span className="font-black truncate">{row.name}</span>
                 </div>
-                <span className="text-[10px] font-bold text-[#102033]/65 pl-5">
+                <span className="text-[10px] font-bold text-[#102033]/65 pl-5 truncate">
                   {getWeaponSpec(row.weapon).name}
                 </span>
               </div>
-              <div className="flex gap-4 tabular-nums font-black text-xs sm:text-sm">
+              <div className="flex gap-3 tabular-nums font-black text-xs shrink-0">
                 <span>塗り {row.paintedCells}pt</span>
                 <span>撃破 {row.splats}</span>
               </div>

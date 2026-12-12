@@ -15,6 +15,7 @@ import {
 } from './rules';
 import type {
   ChatMessage,
+  CpuLevel,
   LobbyStage,
   MatchConfig,
   RosterMember,
@@ -235,7 +236,13 @@ export class PeerNetworkManager {
   timeRemaining = 90;
 
   roster: RosterMember[] = [];
-  config: MatchConfig = { stageId: 'chuo_courtyard', durationSec: 90, cpuCount: 3, mode: 'solo' };
+  config: MatchConfig = {
+    stageId: 'chuo_courtyard',
+    durationSec: 90,
+    cpuCount: 0,
+    cpuLevel: 'normal',
+    mode: 'solo',
+  };
   teamPalette: TeamPalette = DEFAULT_TEAM_PALETTE;
   chatHistory: ChatMessage[] = [];
   private currentTurfProvider: (() => { cells: Uint8Array; upperCells?: Uint8Array }) | null = null;
@@ -305,7 +312,13 @@ export class PeerNetworkManager {
     this.roomCode = 'SOLO';
     this.lobbyStage = 'weapon_select';
     this.inMatch = false;
-    this.config = { stageId: 'chuo_courtyard', durationSec: 90, cpuCount: 3, mode: 'solo' };
+    this.config = {
+      stageId: 'chuo_courtyard',
+      durationSec: 90,
+      cpuCount: 0,
+      cpuLevel: 'normal',
+      mode: 'solo',
+    };
 
     const human: RosterMember = {
       id: this.localPeerId,
@@ -327,7 +340,8 @@ export class PeerNetworkManager {
     stageId: StageId = 'chuo_courtyard',
     weapon: WeaponId = 'pen_shooter',
     durationSec = 90,
-    cpuCount = 3,
+    cpuCount = 0,
+    cpuLevel: CpuLevel = 'normal',
   ): void {
     this.disconnect();
     this.destroyed = false;
@@ -339,7 +353,7 @@ export class PeerNetworkManager {
     this.localJoinedAt = Date.now();
     this.roomCode = 'SOLO';
     this.lobbyStage = 'waiting_room';
-    this.config = { stageId, durationSec, cpuCount, mode: 'solo' };
+    this.config = { stageId, durationSec, cpuCount, cpuLevel, mode: 'solo' };
 
     const human: RosterMember = {
       id: this.localPeerId,
@@ -550,7 +564,13 @@ export class PeerNetworkManager {
         this.mode = mode;
         this.inMatch = false;
         this.lobbyStage = 'weapon_select';
-        this.config = { stageId: 'chuo_courtyard', durationSec: 90, cpuCount: 2, mode };
+        this.config = {
+          stageId: 'chuo_courtyard',
+          durationSec: 90,
+          cpuCount: 0,
+          cpuLevel: 'normal',
+          mode,
+        };
 
         const hostMember: RosterMember = {
           id,
@@ -716,6 +736,11 @@ export class PeerNetworkManager {
           joinedAt: pkt.joinedAt || Date.now(),
         };
         const updatedHumans = [...humans, newMember];
+        const maxCpus = Math.max(0, MAX_ROOM_PLAYERS - updatedHumans.length);
+        this.config = {
+          ...this.config,
+          cpuCount: Math.min(this.config.cpuCount, maxCpus),
+        };
         this.roster = [...updatedHumans, ...buildCpuMembers(updatedHumans, this.config.cpuCount)];
 
         const turfSnap = this.inMatch && this.currentTurfProvider ? this.currentTurfProvider() : undefined;
@@ -937,8 +962,18 @@ export class PeerNetworkManager {
 
   updateConfig(partial: Partial<MatchConfig>): void {
     if (!this.isHost && this.mode !== 'solo') return;
-    this.config = { ...this.config, ...partial };
     const humans = this.roster.filter((m) => !m.isCpu);
+    const maxCpus = Math.max(0, MAX_ROOM_PLAYERS - humans.length);
+    const nextCpuCount =
+      partial.cpuCount !== undefined
+        ? Math.max(0, Math.min(maxCpus, partial.cpuCount))
+        : Math.min(this.config.cpuCount, maxCpus);
+    this.config = {
+      ...this.config,
+      ...partial,
+      cpuCount: nextCpuCount,
+      cpuLevel: partial.cpuLevel ?? this.config.cpuLevel ?? 'normal',
+    };
     this.roster = [...humans, ...buildCpuMembers(humans, this.config.cpuCount)];
     if (this.mode !== 'solo') {
       this.broadcastRoster();

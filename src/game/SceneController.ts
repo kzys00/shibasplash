@@ -13,6 +13,7 @@ import {
 import type { NetPacket, PeerNetworkManager } from './network';
 import {
   BOMB_INK_COST,
+  CPU_LEVEL_SPECS,
   PLAYER_MAX_HP,
   PLAYER_MAX_INK,
   TEAM_COLORS,
@@ -27,13 +28,19 @@ import {
   getCpuPersonaForIndex,
   getSupportHeightAt,
   getTeamSpawnPoint,
+  isControlActionHeld,
   isPointBlockedByObstacle,
+  loadControlSettings,
+  matchesControlBinding,
   shouldFadeCeilingForView,
   shouldRequestPointerLockOnMouseDown,
   stepPlayerState,
 } from './rules';
 import { WAITING_CLASSROOM_PRACTICE_X, WAITING_CLASSROOM_STAGE, getStageSpec } from './stages';
 import type {
+  ControlSettings,
+  CpuAiOrder,
+  CpuLevel,
   GamePhase,
   HudSnapshot,
   InkBomb,
@@ -63,9 +70,9 @@ interface Particle {
   team: TeamId;
 }
 
-const MAX_PROJECTILES = 140;
-const MAX_BOMBS = 24;
-const MAX_PARTICLES = 220;
+const MAX_PROJECTILES = 220;
+const MAX_BOMBS = 32;
+const MAX_PARTICLES = 300;
 
 const _mat4 = new THREE.Matrix4();
 const _vec3A = new THREE.Vector3();
@@ -122,6 +129,12 @@ export class SceneController {
   private fireCooldown = 0;
   private rollerTrailTimer = 0;
   private cpuFireCooldowns = new Map<string, number>();
+  private cpuLevel: CpuLevel = 'normal';
+  private controls: ControlSettings = loadControlSettings();
+  private lastGeminiTacticMs = 0;
+  private geminiRequestInFlight = false;
+  private lastGeminiErrorReported: string | null = null;
+  private onAiError?: (message: string | null) => void;
 
   // Input states
   private keysHeld = new Set<string>();
@@ -158,11 +171,13 @@ export class SceneController {
     network: PeerNetworkManager,
     onHudUpdate: (hud: HudSnapshot) => void,
     onPhaseChange: (phase: GamePhase) => void,
+    onAiError?: (message: string | null) => void,
   ) {
     this.container = container;
     this.network = network;
     this.onHudUpdate = onHudUpdate;
     this.onPhaseChange = onPhaseChange;
+    this.onAiError = onAiError;
 
     this.network.setTurfProvider(() => ({
       cells: this.turf.cells,
@@ -174,6 +189,10 @@ export class SceneController {
     this.turf.reset(this.currentStage);
     this.redrawTurfCanvasFromGrid();
     this.startLoop();
+  }
+
+  setControlSettings(next: ControlSettings): void {
+    this.controls = next;
   }
 
   private initThree(): void {
@@ -585,15 +604,21 @@ export class SceneController {
     this.keysHeld.add(e.code);
 
     if (this.isInteractivePhase()) {
-      if (e.code === 'Space') {
+      if (matchesControlBinding(e.code, this.controls.jump)) {
         e.preventDefault();
         this.jumpQueued = true;
-      } else if (e.code === 'KeyE') {
+      }
+      if (matchesControlBinding(e.code, this.controls.bomb)) {
         this.bombQueued = true;
-      } else if (e.code === 'KeyR' || e.code === 'KeyQ') {
+      }
+      if (matchesControlBinding(e.code, this.controls.special) || e.code === 'KeyQ') {
         this.specialQueued = true;
-      } else if (e.code === 'KeyC') {
+      }
+      if (matchesControlBinding(e.code, this.controls.nice)) {
         this.triggerNice();
+      }
+      if (e.code === 'Space' && this.controls.jump !== 'Space') {
+        e.preventDefault();
       }
     }
 
@@ -666,8 +691,16 @@ export class SceneController {
 
   private onMouseMove = (e: MouseEvent) => {
     if (!this.isInteractivePhase()) return;
+    const sens = this.controls.mouseSensitivity || 1.0;
     if (document.pointerLockElement === this.renderer.domElement) {
-      const next = applyMouseLookDelta(this.cameraYaw, this.cameraPitch, e.movementX, e.movementY, 0.0026, 0.0022);
+      const next = applyMouseLookDelta(
+        this.cameraYaw,
+        this.cameraPitch,
+        e.movementX,
+        e.movementY,
+        0.0026 * sens,
+        0.0022 * sens,
+      );
       this.cameraYaw = next.yaw;
       this.cameraPitch = next.pitch;
       return;
@@ -678,7 +711,14 @@ export class SceneController {
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       if (Math.abs(dx) < 160 && Math.abs(dy) < 160) {
-        const next = applyMouseLookDelta(this.cameraYaw, this.cameraPitch, dx, dy, 0.0032, 0.0022);
+        const next = applyMouseLookDelta(
+          this.cameraYaw,
+          this.cameraPitch,
+          dx,
+          dy,
+          0.0032 * sens,
+          0.0022 * sens,
+        );
         this.cameraYaw = next.yaw;
         this.cameraPitch = next.pitch;
       }
@@ -789,10 +829,16 @@ export class SceneController {
     turfSnapshot?: { cells: Uint8Array; upperCells?: Uint8Array },
     skipCountdown = false,
     teamPalette?: TeamPalette,
+    cpuLevel: CpuLevel = 'normal',
   ): void {
     if (teamPalette) {
       applyActiveTeamPalette(teamPalette);
     }
+    this.cpuLevel = cpuLevel;
+    this.lastGeminiTacticMs = 0;
+    this.geminiRequestInFlight = false;
+    this.lastGeminiErrorReported = null;
+    this.onAiError?.(null);
     this.clearShowcase();
     this.loadStageSpec(getStageSpec(stageId), false);
 
@@ -1199,6 +1245,10 @@ export class SceneController {
     // 2. Update CPUs (Host / Solo only, active during battle; peaceful idle in waiting_room)
     if (this.phase === 'playing' && (this.network.isHost || this.network.mode === 'solo')) {
       const allArr = Array.from(this.players.values());
+      const hasCpus = allArr.some((p) => p.isCpu);
+      if (hasCpus) {
+        this.maybeRefreshGeminiCpuTactics(allArr);
+      }
       for (const p of allArr) {
         if (!p.isCpu) continue;
         this.stepCpuPlayer(p, allArr, dt);
@@ -1309,12 +1359,23 @@ export class SceneController {
 
     const canUseWeapon = this.phase === 'playing' || canFireInWaitingRoom(local.x);
     const shootHeld =
-      canUseWeapon && (this.mouseLeftHeld || this.keysHeld.has('KeyF') || this.touchShootHeld);
+      canUseWeapon &&
+      (isControlActionHeld(
+        this.controls.shoot,
+        this.controls.shootAlt,
+        this.keysHeld,
+        this.mouseLeftHeld,
+        this.mouseRightHeld,
+      ) ||
+        this.touchShootHeld);
     const submergeHeld =
-      this.keysHeld.has('ShiftLeft') ||
-      this.keysHeld.has('ShiftRight') ||
-      this.mouseRightHeld ||
-      this.touchSubmergeHeld;
+      isControlActionHeld(
+        this.controls.submerge,
+        this.controls.submergeAlt,
+        this.keysHeld,
+        this.mouseLeftHeld,
+        this.mouseRightHeld,
+      ) || this.touchSubmergeHeld;
 
     const wantsJump = this.jumpQueued;
     this.jumpQueued = false;
@@ -1403,10 +1464,10 @@ export class SceneController {
       Math.abs(local.y - localSupportY) <= 0.45 &&
       Math.hypot(local.vx, local.vz) > 1.0 &&
       this.rollerTrailTimer <= 0 &&
-      local.ink >= 0.8
+      local.ink >= 0.9
     ) {
-      this.rollerTrailTimer = 0.062;
-      local.ink = Math.max(0, local.ink - 0.72);
+      this.rollerTrailTimer = 0.075;
+      local.ink = Math.max(0, local.ink - 0.85);
       const aheadX = THREE.MathUtils.clamp(
         local.x - sinY * 1.15,
         -this.currentStage.width * 0.5 + 0.3,
@@ -1435,8 +1496,99 @@ export class SceneController {
     }
   }
 
+  private maybeRefreshGeminiCpuTactics(allPlayers: PlayerState[]): void {
+    if (this.geminiRequestInFlight) return;
+    const now = performance.now();
+    if (this.lastGeminiTacticMs !== 0 && now - this.lastGeminiTacticMs < 8500) {
+      return;
+    }
+    const cpus = allPlayers.filter((p) => p.isCpu);
+    if (cpus.length === 0) return;
+
+    this.lastGeminiTacticMs = now;
+    this.geminiRequestInFlight = true;
+    const stats = this.turf.getStats();
+    const humans = allPlayers.filter((p) => !p.isCpu);
+
+    fetch('/api/cpu-tactics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stageId: this.currentStage.id,
+        stageName: this.currentStage.name,
+        stageWidth: this.currentStage.width,
+        stageDepth: this.currentStage.depth,
+        cpuLevel: this.cpuLevel,
+        timeRemaining: this.timeRemaining,
+        orangePct: stats.orangePct,
+        cyanPct: stats.cyanPct,
+        cpus: cpus.map((c) => ({
+          id: c.id,
+          name: c.name,
+          team: c.team,
+          weapon: c.weapon,
+          persona: c.cpuPersona,
+          x: c.x,
+          y: c.y,
+          z: c.z,
+          hp: c.hp,
+          ink: c.ink,
+          alive: c.alive,
+        })),
+        humans: humans.map((h) => ({
+          name: h.name,
+          team: h.team,
+          weapon: h.weapon,
+          x: h.x,
+          y: h.y,
+          z: h.z,
+          alive: h.alive,
+        })),
+      }),
+    })
+      .then(async (res) => {
+        const data = (await res.json()) as { orders?: CpuAiOrder[]; error?: string };
+        if (!res.ok) {
+          throw new Error(data.error || `Gemini CPU error (${res.status})`);
+        }
+        if (this.disposed) return;
+        if (this.lastGeminiErrorReported !== null) {
+          this.lastGeminiErrorReported = null;
+          this.onAiError?.(null);
+        }
+        if (Array.isArray(data.orders)) {
+          for (const order of data.orders) {
+            const target = this.players.get(order.id);
+            if (target && target.isCpu) {
+              target.aiOrder = order;
+              target.aiLastUpdatedAt = performance.now();
+            }
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        if (this.disposed) return;
+        const msg = err instanceof Error ? err.message : 'Gemini CPU 通信に失敗しました';
+        if (this.lastGeminiErrorReported !== msg) {
+          this.lastGeminiErrorReported = msg;
+          this.onAiError?.(msg);
+        }
+      })
+      .finally(() => {
+        this.geminiRequestInFlight = false;
+      });
+  }
+
   private stepCpuPlayer(cpu: PlayerState, allPlayers: PlayerState[], dt: number): void {
-    const decision = decideCpuAction(cpu, allPlayers, this.turf, this.currentStage, this.matchElapsed);
+    const decision = decideCpuAction(
+      cpu,
+      allPlayers,
+      this.turf,
+      this.currentStage,
+      this.matchElapsed,
+      this.cpuLevel,
+      dt,
+    );
     cpu.yaw = decision.yaw;
     cpu.pitch = decision.pitch;
 
@@ -1456,11 +1608,12 @@ export class SceneController {
     );
 
     const spec = getWeaponSpec(cpu.weapon);
+    const levelSpec = CPU_LEVEL_SPECS[this.cpuLevel] ?? CPU_LEVEL_SPECS.normal;
     const cd = Math.max(0, (this.cpuFireCooldowns.get(cpu.id) ?? 0) - dt);
     this.cpuFireCooldowns.set(cpu.id, cd);
     cpu.shooting = decision.shoot && !cpu.submerging && cpu.alive && cpu.ink >= spec.inkCost;
     if (cpu.shooting && cd <= 0) {
-      this.cpuFireCooldowns.set(cpu.id, spec.cooldownSec * 1.35);
+      this.cpuFireCooldowns.set(cpu.id, spec.cooldownSec * levelSpec.cooldownMult);
       cpu.ink = Math.max(0, cpu.ink - spec.inkCost);
       this.fireFromPlayer(cpu, this.network.mode !== 'solo');
     }
@@ -1483,7 +1636,7 @@ export class SceneController {
         -this.currentStage.depth * 0.5 + 0.3,
         this.currentStage.depth * 0.5 - 0.3,
       );
-      const cells = this.applySplat(aheadX, aheadZ, spec.rollerTrailRadius * 0.85, cpu.team, cpu.y);
+      const cells = this.applySplat(aheadX, aheadZ, spec.rollerTrailRadius * 0.78, cpu.team, cpu.y);
       cpu.paintedCells += cells;
     }
   }
@@ -1662,22 +1815,22 @@ export class SceneController {
       p.dripDist += Math.hypot(stepDx, stepDz);
 
       if (
-        p.dripDist >= 2.0 &&
+        p.dripDist >= 3.4 &&
         Math.abs(p.x) <= halfW &&
         Math.abs(p.z) <= halfD &&
         p.y >= 0.2
       ) {
-        p.dripDist -= 2.0;
+        p.dripDist -= 3.4;
         const dripSupportY = getSupportHeightAt(p.x, p.z, p.y, this.currentStage.obstacles);
-        if (p.y - dripSupportY <= 3.8) {
+        if (p.y - dripSupportY <= 3.6) {
           const dripX = THREE.MathUtils.clamp(p.x, -halfW + 0.25, halfW - 0.25);
           const dripZ = THREE.MathUtils.clamp(p.z, -halfD + 0.25, halfD - 0.25);
-          const dripCells = this.applySplat(dripX, dripZ, p.paintRadius * 0.58, p.team, dripSupportY);
+          const dripCells = this.applySplat(dripX, dripZ, p.paintRadius * 0.42, p.team, dripSupportY);
           const owner = this.players.get(p.ownerId);
           if (owner && dripCells > 0) {
             owner.paintedCells += dripCells;
             if (owner.specialActiveTimer <= 0) {
-              owner.specialCharge = Math.min(100, owner.specialCharge + dripCells * 0.32);
+              owner.specialCharge = Math.min(100, owner.specialCharge + dripCells * 0.3);
             }
           }
         }
@@ -1813,7 +1966,7 @@ export class SceneController {
         _mat4.makeScale(0, 0, 0);
         this.bombInstanced.setMatrixAt(i, _mat4);
 
-        const cells = this.applySplat(b.x, b.z, 4.6, b.team, b.y);
+        const cells = this.applySplat(b.x, b.z, 3.9, b.team, b.y);
         const owner = this.players.get(b.ownerId);
         if (owner) {
           owner.paintedCells += cells;
@@ -1855,7 +2008,7 @@ export class SceneController {
             x: b.x,
             y: b.y,
             z: b.z,
-            radius: 4.6,
+            radius: 3.9,
             team: b.team,
           });
         }
@@ -1999,10 +2152,10 @@ export class SceneController {
     ctx.arc(cx, cy, pxRadius, 0, Math.PI * 2);
     ctx.fill();
 
-    for (let d = 0; d < 8; d++) {
-      const a = (d / 8) * Math.PI * 2 + worldX * 1.7 + worldZ * 0.9;
-      const dist = pxRadius * (0.78 + ((d * 31) % 10) * 0.045);
-      const r = pxRadius * (0.28 + (d % 3) * 0.09);
+    for (let d = 0; d < 4; d++) {
+      const a = (d / 4) * Math.PI * 2 + worldX * 1.7 + worldZ * 0.9;
+      const dist = pxRadius * (0.68 + ((d * 31) % 10) * 0.035);
+      const r = pxRadius * (0.24 + (d % 3) * 0.07);
       ctx.beginPath();
       ctx.arc(cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, r, 0, Math.PI * 2);
       ctx.fill();

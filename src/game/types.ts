@@ -32,6 +32,38 @@ export type RoomMode = 'solo' | 'quickplay' | 'private';
 
 export type CpuPersona = 'flanker' | 'defender' | 'skirmisher';
 
+export type CpuLevel = 'easy' | 'normal' | 'hard';
+
+export type CpuTacticMode =
+  | 'paint_flank'
+  | 'support_ally'
+  | 'push_center'
+  | 'contest_zone'
+  | 'retreat_ink';
+
+export interface CpuAiOrder {
+  id: string;
+  mode: CpuTacticMode;
+  targetX: number;
+  targetZ: number;
+  prefer2F: boolean;
+  reason: string;
+}
+
+export type InputBinding = 'MouseLeft' | 'MouseRight' | string;
+
+export interface ControlSettings {
+  shoot: InputBinding;
+  shootAlt: InputBinding | null;
+  submerge: InputBinding;
+  submergeAlt: InputBinding | null;
+  jump: InputBinding;
+  bomb: InputBinding;
+  special: InputBinding;
+  nice: InputBinding;
+  mouseSensitivity: number;
+}
+
 export type StageId =
   | 'chuo_courtyard'
   | 'school_buildings'
@@ -124,6 +156,8 @@ export interface PlayerState {
   weapon: WeaponId;
   isCpu: boolean;
   cpuPersona?: CpuPersona;
+  aiOrder?: CpuAiOrder;
+  aiLastUpdatedAt?: number;
   x: number;
   y: number;
   z: number;
@@ -206,7 +240,8 @@ export interface KillFeedItem {
 export interface MatchConfig {
   stageId: StageId;
   durationSec: number;
-  cpuCount: number; // 0..3 in online, 3..5 in solo
+  cpuCount: number; // 0..(MAX_ROOM_PLAYERS - humans), manually added
+  cpuLevel: CpuLevel;
   mode: RoomMode;
 }
 

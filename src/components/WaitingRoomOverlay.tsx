@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Copy, Clock, MessageSquare, Send, Swords, Volume2, VolumeX } from 'lucide-react';
+import { CPU_LEVEL_SPECS, formatInputBindingLabel } from '../game/rules';
 import { STAGE_LIST } from '../game/stages';
-import type { ChatMessage, HudSnapshot, MatchConfig, RoomMode } from '../game/types';
+import type { ChatMessage, ControlSettings, HudSnapshot, MatchConfig, RoomMode } from '../game/types';
 import { getWeaponSpec } from '../game/weapons';
 
 interface WaitingRoomOverlayProps {
@@ -9,6 +10,7 @@ interface WaitingRoomOverlayProps {
   mode: RoomMode;
   roomCode: string;
   config: MatchConfig;
+  controls: ControlSettings;
   chatMessages: ChatMessage[];
   muted: boolean;
   onToggleMute: () => void;
@@ -27,6 +29,7 @@ export function WaitingRoomOverlay({
   mode,
   roomCode,
   config,
+  controls,
   chatMessages,
   muted,
   onToggleMute,
@@ -178,7 +181,7 @@ export function WaitingRoomOverlay({
           >
             {hud.pointerLocked
               ? 'マウスルック有効中 · Esc / Tab でカーソル解除'
-              : '3D画面クリックで視点ロック · WASD 移動 · Space ジャンプ'}
+              : `3D画面クリックで視点ロック · WASD 移動 · ${formatInputBindingLabel(controls.jump)} ジャンプ`}
           </div>
         )}
       </div>
@@ -272,7 +275,9 @@ export function WaitingRoomOverlay({
                 <div className="flex-1 rounded-xl border-2 border-[#102033]/20 bg-white px-3 py-1.5">
                   <div className="text-[10px] text-[#102033]/65">CPU</div>
                   <div className="font-black tabular-nums">
-                    {config.cpuCount === 0 ? 'なし' : `${config.cpuCount}体`}
+                    {config.cpuCount === 0
+                      ? 'なし'
+                      : `${config.cpuCount}体 (${CPU_LEVEL_SPECS[config.cpuLevel]?.label ?? 'ふつう'})`}
                   </div>
                 </div>
               </div>

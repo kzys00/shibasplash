@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ControlsModal } from './components/ControlsModal';
 import { GameHud } from './components/GameHud';
 import { HostSetupScreen } from './components/HostSetupScreen';
 import { LobbyModal } from './components/LobbyModal';
@@ -8,10 +9,16 @@ import { WaitingRoomOverlay } from './components/WaitingRoomOverlay';
 import { WeaponSelectScreen } from './components/WeaponSelectScreen';
 import { soundEngine } from './game/audio';
 import { PeerNetworkManager } from './game/network';
-import { DEFAULT_TEAM_PALETTE } from './game/rules';
+import {
+  DEFAULT_TEAM_PALETTE,
+  loadControlSettings,
+  saveControlSettings,
+} from './game/rules';
 import { SceneController } from './game/SceneController';
 import type {
   ChatMessage,
+  ControlSettings,
+  CpuLevel,
   GamePhase,
   HudSnapshot,
   LobbyStage,
@@ -67,6 +74,8 @@ export default function App() {
   const [phase, setPhase] = useState<GamePhase>('title');
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [muted, setMuted] = useState(false);
+  const [controls, setControls] = useState<ControlSettings>(() => loadControlSettings());
+  const [controlsModalOpen, setControlsModalOpen] = useState(false);
 
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [lobbyState, setLobbyState] = useState<{
@@ -87,13 +96,20 @@ export default function App() {
     mode: 'private',
     localPeerId: '',
     roster: [],
-    config: { stageId: 'chuo_courtyard', durationSec: 90, cpuCount: 2, mode: 'private' },
+    config: {
+      stageId: 'chuo_courtyard',
+      durationSec: 90,
+      cpuCount: 0,
+      cpuLevel: 'normal',
+      mode: 'private',
+    },
     lobbyStage: 'weapon_select',
     inMatch: false,
     teamPalette: DEFAULT_TEAM_PALETTE,
   });
   const [statusText, setStatusText] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   useEffect(() => {
@@ -155,6 +171,7 @@ export default function App() {
           turfSnap,
           skipCd,
           palette,
+          cfg.cpuLevel ?? 'normal',
         );
       },
       onError: (msg) => {
@@ -171,15 +188,22 @@ export default function App() {
         phaseRef.current = nextPhase;
         setPhase(nextPhase);
       },
+      (msg) => setAiError(msg),
     );
+    ctrl.setControlSettings(loadControlSettings());
     controllerRef.current = ctrl;
 
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       const st = (params.get('stage') as StageId) || 'chuo_courtyard';
       const wp = (params.get('weapon') as WeaponId) || 'pen_shooter';
+      const cpusParam = params.get('cpus');
+      const cpuCnt = cpusParam !== null ? Math.max(0, Math.min(7, Number(cpusParam) || 0)) : 3;
+      const lvlParam = params.get('cpuLevel') as CpuLevel | null;
+      const cpuLvl: CpuLevel =
+        lvlParam === 'easy' || lvlParam === 'normal' || lvlParam === 'hard' ? lvlParam : 'normal';
       skipNextCountdownRef.current = true;
-      net.startSolo('プレイヤー', st, wp, 90, 3);
+      net.startSolo('プレイヤー', st, wp, 90, cpuCnt, cpuLvl);
     }
 
     return () => {
@@ -188,6 +212,12 @@ export default function App() {
       controllerRef.current = null;
       networkRef.current = null;
     };
+  }, []);
+
+  const handleUpdateControls = useCallback((next: ControlSettings) => {
+    setControls(next);
+    saveControlSettings(next);
+    controllerRef.current?.setControlSettings(next);
   }, []);
 
   const toggleMute = useCallback(() => {
@@ -291,6 +321,7 @@ export default function App() {
           onQuickPlay={handleQuickPlay}
           onOpenRoomModal={handleOpenRoomModal}
           onSoloPractice={handleSoloPractice}
+          onOpenControls={() => setControlsModalOpen(true)}
         />
       )}
 
@@ -324,8 +355,10 @@ export default function App() {
           teamPalette={lobbyState.teamPalette}
           roster={lobbyState.roster}
           statusText={statusText}
+          controls={controls}
           onSelectWeapon={handleSelectWeapon}
           onToggleReady={handleToggleReady}
+          onOpenControls={() => setControlsModalOpen(true)}
           onBack={handleBackToTitle}
         />
       )}
@@ -352,6 +385,7 @@ export default function App() {
           mode={lobbyState.mode}
           roomCode={lobbyState.roomCode}
           config={lobbyState.config}
+          controls={controls}
           chatMessages={chatMessages}
           muted={muted}
           onToggleMute={toggleMute}
@@ -369,6 +403,9 @@ export default function App() {
       {(phase === 'playing' || phase === 'paused') && (
         <GameHud
           hud={hud}
+          controls={controls}
+          aiError={aiError}
+          onDismissAiError={() => setAiError(null)}
           chatMessages={chatMessages}
           muted={muted}
           onToggleMute={toggleMute}
@@ -391,6 +428,7 @@ export default function App() {
             controllerRef.current?.requestPointerLock();
           }}
           onRestart={handlePlayAgain}
+          onOpenControls={() => setControlsModalOpen(true)}
           onTitle={handleBackToTitle}
         />
       )}
@@ -401,6 +439,14 @@ export default function App() {
           isHost={lobbyState.isHost || lobbyState.mode === 'solo'}
           onPlayAgain={handlePlayAgain}
           onTitle={handleBackToTitle}
+        />
+      )}
+
+      {controlsModalOpen && (
+        <ControlsModal
+          settings={controls}
+          onChange={handleUpdateControls}
+          onClose={() => setControlsModalOpen(false)}
         />
       )}
     </main>

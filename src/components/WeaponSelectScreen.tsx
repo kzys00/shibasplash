@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { ArrowLeft, Check, Copy, Crown, Sparkles } from 'lucide-react';
-import type { RosterMember, RoomMode, TeamId, TeamPalette, WeaponId } from '../game/types';
+import { ArrowLeft, Check, Copy, Crown, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { formatInputBindingLabel } from '../game/rules';
+import type { ControlSettings, RosterMember, RoomMode, TeamId, TeamPalette, WeaponId } from '../game/types';
 import { WEAPON_LIST, getWeaponSpec } from '../game/weapons';
 
 interface WeaponSelectScreenProps {
@@ -12,8 +13,10 @@ interface WeaponSelectScreenProps {
   teamPalette: TeamPalette;
   roster: RosterMember[];
   statusText: string;
+  controls: ControlSettings;
   onSelectWeapon: (weapon: WeaponId) => void;
   onToggleReady: () => void;
+  onOpenControls: () => void;
   onBack: () => void;
 }
 
@@ -40,11 +43,22 @@ export function WeaponSelectScreen({
   teamPalette,
   roster,
   statusText,
+  controls,
   onSelectWeapon,
   onToggleReady,
+  onOpenControls,
   onBack,
 }: WeaponSelectScreenProps) {
   const [copied, setCopied] = useState(false);
+
+  const shootLabel = [controls.shoot, controls.shootAlt]
+    .filter(Boolean)
+    .map((b) => formatInputBindingLabel(b))
+    .join('/');
+  const submergeLabel = [controls.submerge, controls.submergeAlt]
+    .filter(Boolean)
+    .map((b) => formatInputBindingLabel(b))
+    .join('/');
 
   const selectedWeapon = getWeaponSpec(localWeapon);
   const localMember = roster.find((m) => m.id === localPeerId);
@@ -113,7 +127,7 @@ export function WeaponSelectScreen({
         {/* Top-Right Stack: Human Ready Status Roster + Controls Guide */}
         <div className="flex flex-col items-end gap-2 ml-auto pointer-events-auto">
           <div
-            className="flex flex-wrap items-center justify-end gap-1.5 rounded-xl border-3 border-[#102033] px-2.5 py-1.5 shadow-[0_4px_0_#102033]"
+            className="flex flex-wrap items-center justify-end gap-1.5 max-w-md rounded-xl border-3 border-[#102033] px-2.5 py-1.5 shadow-[0_4px_0_#102033]"
             style={{ backgroundColor: 'rgba(255, 253, 247, 0.94)' }}
           >
             <span className="text-[11px] font-black text-[#102033] px-1">
@@ -146,11 +160,22 @@ export function WeaponSelectScreen({
             data-testid="weapon-controls-hint"
             className="max-w-xs sm:max-w-sm rounded-xl border-3 border-[#102033] bg-[#102033] px-3 py-2 shadow-[0_4px_0_#102033]"
           >
-            <div className="text-[10px] font-black tracking-wider text-[#ffd166] mb-0.5">
-              操作方法
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="text-[10px] font-black tracking-wider text-[#ffd166]">
+                操作方法
+              </span>
+              <button
+                type="button"
+                data-open-controls="true"
+                onClick={onOpenControls}
+                className="flex cursor-pointer items-center gap-1 rounded-md border border-white/30 bg-white/15 px-2 py-0.5 text-[10px] font-black text-white hover:bg-white/25"
+              >
+                <SlidersHorizontal className="w-3 h-3 text-[#ffd166]" />
+                <span>操作設定を変更</span>
+              </button>
             </div>
             <p className="text-[11px] sm:text-xs font-extrabold leading-relaxed text-white">
-              画面クリックでマウス視点ロック · WASD 移動 · 左クリック/F 発射 · Space ジャンプ · Shift/右クリック 潜伏 · E ボム · R スペシャル
+              画面クリックでマウス視点ロック · WASD 移動 · {shootLabel || '未設定'} 発射 · {formatInputBindingLabel(controls.jump)} ジャンプ · {submergeLabel || '未設定'} 潜伏 · {formatInputBindingLabel(controls.bomb)} ボム · {formatInputBindingLabel(controls.special)} スペシャル
             </p>
           </aside>
         </div>

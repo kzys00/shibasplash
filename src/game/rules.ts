@@ -2,8 +2,11 @@ import { WAITING_CLASSROOM_PRACTICE_X, getStageSpec } from './stages';
 import { getWeaponSpec } from './weapons';
 import type {
   ArenaObstacle,
+  ControlSettings,
+  CpuLevel,
   CpuPersona,
   GamePhase,
+  InputBinding,
   PlayerState,
   RosterMember,
   StageSpec,
@@ -22,16 +25,183 @@ export const BASE_RUN_SPEED = 11.2;
 export const SWIM_SPEED_OWN_INK = 17.5;
 export const ENEMY_INK_SPEED_MULT = 0.55;
 export const ENEMY_INK_DPS = 18;
-export const INK_REGEN_PASSIVE = 12.5;
-export const INK_REGEN_SWIM_OWN = 62.0;
+export const INK_REGEN_PASSIVE = 10.0;
+export const INK_REGEN_SWIM_OWN = 58.0;
 export const HP_REGEN_SWIM_OWN = 32.0;
-export const BOMB_INK_COST = 38;
+export const BOMB_INK_COST = 42;
 export const JUMP_VELOCITY = 11.2;
 export const PLAYER_GRAVITY = 22.0;
 
 export const QUICKPLAY_ROOM_PREFIX = 'shibakashiwa-splash-qp-';
 export const PRIVATE_ROOM_PREFIX = 'shibakashiwa-splash-rm-';
-export const MAX_ROOM_PLAYERS = 4;
+export const MAX_ROOM_PLAYERS = 8;
+
+export interface CpuLevelSpec {
+  id: CpuLevel;
+  label: string;
+  desc: string;
+  aimJitterRad: number;
+  cooldownMult: number;
+  engageDistMult: number;
+  turnRate: number;
+  strafeMult: number;
+  shootDutyCycle: number;
+  jumpProbThreshold: number;
+}
+
+export const CPU_LEVEL_SPECS: Record<CpuLevel, CpuLevelSpec> = {
+  easy: {
+    id: 'easy',
+    label: 'やさしい',
+    desc: 'のんびり塗り重視・命中控えめ',
+    aimJitterRad: 0.28,
+    cooldownMult: 2.55,
+    engageDistMult: 0.65,
+    turnRate: 4.5,
+    strafeMult: 0.35,
+    shootDutyCycle: 0.64,
+    jumpProbThreshold: 0.994,
+  },
+  normal: {
+    id: 'normal',
+    label: 'ふつう',
+    desc: 'バランス型・全体的にやさしめ',
+    aimJitterRad: 0.16,
+    cooldownMult: 1.9,
+    engageDistMult: 0.8,
+    turnRate: 7.0,
+    strafeMult: 0.6,
+    shootDutyCycle: 0.8,
+    jumpProbThreshold: 0.985,
+  },
+  hard: {
+    id: 'hard',
+    label: 'つよい',
+    desc: '陣地確保＆連係重視',
+    aimJitterRad: 0.08,
+    cooldownMult: 1.5,
+    engageDistMult: 0.95,
+    turnRate: 10.5,
+    strafeMult: 0.85,
+    shootDutyCycle: 0.92,
+    jumpProbThreshold: 0.97,
+  },
+};
+
+export const CONTROLS_STORAGE_KEY = 'shibakashiwa-controls-v1';
+
+export const DEFAULT_CONTROL_SETTINGS: ControlSettings = {
+  shoot: 'MouseLeft',
+  shootAlt: 'KeyF',
+  submerge: 'ShiftLeft',
+  submergeAlt: 'MouseRight',
+  jump: 'Space',
+  bomb: 'KeyE',
+  special: 'KeyR',
+  nice: 'KeyC',
+  mouseSensitivity: 1.0,
+};
+
+export const KEY_PAINT_CONTROL_PRESET: ControlSettings = {
+  shoot: 'KeyJ',
+  shootAlt: 'KeyF',
+  submerge: 'ShiftLeft',
+  submergeAlt: 'KeyK',
+  jump: 'Space',
+  bomb: 'KeyE',
+  special: 'KeyR',
+  nice: 'KeyC',
+  mouseSensitivity: 1.0,
+};
+
+export function loadControlSettings(): ControlSettings {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ...DEFAULT_CONTROL_SETTINGS };
+    }
+    const raw = window.localStorage.getItem(CONTROLS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_CONTROL_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<ControlSettings>;
+    return {
+      shoot: typeof parsed.shoot === 'string' && parsed.shoot ? parsed.shoot : DEFAULT_CONTROL_SETTINGS.shoot,
+      shootAlt: parsed.shootAlt === null ? null : typeof parsed.shootAlt === 'string' ? parsed.shootAlt : DEFAULT_CONTROL_SETTINGS.shootAlt,
+      submerge: typeof parsed.submerge === 'string' && parsed.submerge ? parsed.submerge : DEFAULT_CONTROL_SETTINGS.submerge,
+      submergeAlt:
+        parsed.submergeAlt === null
+          ? null
+          : typeof parsed.submergeAlt === 'string'
+            ? parsed.submergeAlt
+            : DEFAULT_CONTROL_SETTINGS.submergeAlt,
+      jump: typeof parsed.jump === 'string' && parsed.jump ? parsed.jump : DEFAULT_CONTROL_SETTINGS.jump,
+      bomb: typeof parsed.bomb === 'string' && parsed.bomb ? parsed.bomb : DEFAULT_CONTROL_SETTINGS.bomb,
+      special: typeof parsed.special === 'string' && parsed.special ? parsed.special : DEFAULT_CONTROL_SETTINGS.special,
+      nice: typeof parsed.nice === 'string' && parsed.nice ? parsed.nice : DEFAULT_CONTROL_SETTINGS.nice,
+      mouseSensitivity:
+        typeof parsed.mouseSensitivity === 'number' && Number.isFinite(parsed.mouseSensitivity)
+          ? Math.max(0.4, Math.min(2.2, parsed.mouseSensitivity))
+          : 1.0,
+    };
+  } catch {
+    return { ...DEFAULT_CONTROL_SETTINGS };
+  }
+}
+
+export function saveControlSettings(settings: ControlSettings): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(CONTROLS_STORAGE_KEY, JSON.stringify(settings));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function formatInputBindingLabel(binding: InputBinding | null): string {
+  if (!binding) return 'なし';
+  if (binding === 'MouseLeft') return '左クリック';
+  if (binding === 'MouseRight') return '右クリック';
+  if (binding === 'Space') return 'Space';
+  if (binding === 'ShiftLeft' || binding === 'ShiftRight') return 'Shift';
+  if (binding === 'ControlLeft' || binding === 'ControlRight') return 'Ctrl';
+  if (binding === 'Enter') return 'Enter';
+  if (binding.startsWith('Key')) return binding.slice(3);
+  if (binding.startsWith('Digit')) return binding.slice(5);
+  return binding;
+}
+
+export function matchesControlBinding(
+  code: string,
+  primary: InputBinding,
+  alt: InputBinding | null = null,
+): boolean {
+  const eq = (bind: InputBinding | null) => {
+    if (!bind) return false;
+    if (bind === code) return true;
+    if (bind === 'ShiftLeft' && code === 'ShiftRight') return true;
+    if (bind === 'ShiftRight' && code === 'ShiftLeft') return true;
+    return false;
+  };
+  return eq(primary) || eq(alt);
+}
+
+export function isControlActionHeld(
+  primary: InputBinding,
+  alt: InputBinding | null,
+  keysHeld: Set<string>,
+  mouseLeftHeld: boolean,
+  mouseRightHeld: boolean,
+): boolean {
+  const check = (bind: InputBinding | null) => {
+    if (!bind) return false;
+    if (bind === 'MouseLeft') return mouseLeftHeld;
+    if (bind === 'MouseRight') return mouseRightHeld;
+    if (bind === 'ShiftLeft' || bind === 'ShiftRight') {
+      return keysHeld.has('ShiftLeft') || keysHeld.has('ShiftRight');
+    }
+    return keysHeld.has(bind);
+  };
+  return check(primary) || check(alt);
+}
 
 export const TEAM_COLOR_PALETTES: TeamPalette[] = [
   {
@@ -782,10 +952,20 @@ export function buildCpuMembers(
   humans: RosterMember[],
   requestedCpuCount: number,
 ): RosterMember[] {
-  const clamped = Math.max(0, Math.min(5, requestedCpuCount));
+  const maxAllowed = Math.max(0, MAX_ROOM_PLAYERS - humans.length);
+  const clamped = Math.max(0, Math.min(maxAllowed, requestedCpuCount));
   const combined: RosterMember[] = [...humans];
   const cpus: RosterMember[] = [];
-  const cpuNames = ['カイ (CPU)', 'ミオ (CPU)', 'レン (CPU)', 'サクラ (CPU)', 'ハル (CPU)'];
+  const cpuNames = [
+    'カイ (CPU)',
+    'ミオ (CPU)',
+    'レン (CPU)',
+    'サクラ (CPU)',
+    'ハル (CPU)',
+    'ソラ (CPU)',
+    'ユイ (CPU)',
+    'タクミ (CPU)',
+  ];
   const cpuWeapons: WeaponId[] = [
     'pen_shooter',
     'marker_roller',
@@ -834,10 +1014,20 @@ export function randomizeTeamsForMatch(
     team: idx % 2 === 0 ? firstTeam : secondTeam,
   }));
 
-  const clamped = Math.max(0, Math.min(5, requestedCpuCount));
+  const maxAllowed = Math.max(0, MAX_ROOM_PLAYERS - shuffledHumans.length);
+  const clamped = Math.max(0, Math.min(maxAllowed, requestedCpuCount));
   const combined: RosterMember[] = [...shuffledHumans];
   const cpus: RosterMember[] = [];
-  const cpuNames = ['カイ (CPU)', 'ミオ (CPU)', 'レン (CPU)', 'サクラ (CPU)', 'ハル (CPU)'];
+  const cpuNames = [
+    'カイ (CPU)',
+    'ミオ (CPU)',
+    'レン (CPU)',
+    'サクラ (CPU)',
+    'ハル (CPU)',
+    'ソラ (CPU)',
+    'ユイ (CPU)',
+    'タクミ (CPU)',
+  ];
   const cpuWeapons: WeaponId[] = [
     'pen_shooter',
     'marker_roller',
@@ -916,33 +1106,49 @@ export interface CpuDecision {
   jump: boolean;
 }
 
+function steerAngleToward(current: number, target: number, maxStep: number): number {
+  let diff = target - current;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  if (Math.abs(diff) <= maxStep) return target;
+  return current + Math.sign(diff) * maxStep;
+}
+
 export function decideCpuAction(
   cpu: PlayerState,
   allPlayers: PlayerState[],
   turf: TurfGrid,
   stage: StageSpec,
   timeElapsed: number,
+  cpuLevel: CpuLevel = 'normal',
+  dt = 0.05,
 ): CpuDecision {
   if (!cpu.alive) {
     return { moveX: 0, moveZ: 0, yaw: cpu.yaw, pitch: 0, shoot: false, submerge: false, jump: false };
   }
 
+  const levelSpec = CPU_LEVEL_SPECS[cpuLevel] ?? CPU_LEVEL_SPECS.normal;
   const floorTeam = turf.getCellTeamAt(cpu.x, cpu.z, cpu.y);
   const onOwnInk = floorTeam === cpu.team;
   const spec = getWeaponSpec(cpu.weapon);
   const halfW = stage.width * 0.42;
   const halfD = stage.depth * 0.42;
+  const maxTurnStep = levelSpec.turnRate * Math.max(0.016, dt);
 
-  // Low ink? Submerge on own ink to refill, or retreat toward team side
-  if (cpu.ink < Math.max(18, spec.inkCost * 2) || (cpu.hp < 35 && onOwnInk)) {
+  // Low ink or Gemini retreat order? Submerge on own ink to refill, or retreat toward team side
+  const wantsRetreat =
+    cpu.ink < Math.max(20, spec.inkCost * 2.5) ||
+    (cpu.hp < 40 && onOwnInk) ||
+    (cpu.aiOrder?.mode === 'retreat_ink' && cpu.ink < 55);
+  if (wantsRetreat) {
     const homeX = cpu.team === 'orange' ? -halfW * 0.7 : halfW * 0.7;
     const dx = homeX - cpu.x;
     const dz = Math.sin(timeElapsed * 1.4 + cpu.joinedAt) * (halfD * 0.4) - cpu.z;
-    const yaw = Math.atan2(-dx, -dz);
+    const targetYaw = Math.atan2(-dx, -dz);
     return {
       moveX: dx,
       moveZ: dz,
-      yaw,
+      yaw: steerAngleToward(cpu.yaw, targetYaw, maxTurnStep),
       pitch: 0.04,
       shoot: false,
       submerge: onOwnInk,
@@ -963,8 +1169,11 @@ export function decideCpuAction(
   }
 
   const persona: CpuPersona = cpu.cpuPersona ?? 'flanker';
-  const engageDist =
-    cpu.weapon === 'paint_charger' ? 22 : persona === 'skirmisher' ? 16 : 12.5;
+  const baseEngageDist =
+    cpu.weapon === 'paint_charger' ? 20 : persona === 'skirmisher' ? 14.5 : 11.5;
+  const engageDist = baseEngageDist * levelSpec.engageDistMult;
+  const burstPhase = (timeElapsed * 1.1 + cpu.joinedAt * 0.37) % 1;
+  const canPullTrigger = burstPhase <= levelSpec.shootDutyCycle;
 
   if (nearestEnemy && nearestDist < engageDist) {
     const toX = nearestEnemy.x - cpu.x;
@@ -972,25 +1181,41 @@ export function decideCpuAction(
     const strafeSign = persona === 'flanker' ? 1 : Math.sin(timeElapsed * 2.1 + cpu.joinedAt) >= 0 ? 1 : -1;
     const desiredDist = cpu.weapon === 'paint_charger' ? 14 : cpu.weapon === 'marker_roller' ? 4.5 : 8.5;
     const radialPush = nearestDist < desiredDist ? -0.5 : 0.45;
-    const moveX = toX * radialPush - toZ * 0.85 * strafeSign;
-    const moveZ = toZ * radialPush + toX * 0.85 * strafeSign;
-    const yaw = Math.atan2(-toX, -toZ);
+    const moveX = toX * radialPush - toZ * 0.85 * levelSpec.strafeMult * strafeSign;
+    const moveZ = toZ * radialPush + toX * 0.85 * levelSpec.strafeMult * strafeSign;
+    const aimNoise = Math.sin(timeElapsed * 5.2 + cpu.joinedAt * 1.9) * levelSpec.aimJitterRad;
+    const targetYaw = Math.atan2(-toX, -toZ) + aimNoise;
     return {
       moveX,
       moveZ,
-      yaw,
+      yaw: steerAngleToward(cpu.yaw, targetYaw, maxTurnStep),
       pitch: cpu.weapon === 'glue_slosher' ? 0.16 : 0.04,
-      shoot: true,
+      shoot: canPullTrigger,
       submerge: false,
-      jump: Math.sin(timeElapsed * 4.5 + cpu.joinedAt) > 0.96,
+      jump: Math.sin(timeElapsed * 4.5 + cpu.joinedAt) > levelSpec.jumpProbThreshold,
     };
   }
 
-  // Patrol & paint wide campus lanes (steer smoothly around indoor walls & stairs)
+  // Follow Gemini tactical order if assigned, otherwise patrol & paint campus lanes
   const sign = cpu.team === 'orange' ? 1 : -1;
   let targetX = 0;
   let targetZ = 0;
-  if (persona === 'flanker') {
+  if (cpu.aiOrder) {
+    targetX = cpu.aiOrder.targetX;
+    targetZ = cpu.aiOrder.targetZ;
+    if (cpu.aiOrder.prefer2F && cpu.y < 1.5) {
+      let bestStairDist = Infinity;
+      for (const obs of stage.obstacles) {
+        if (obs.kind !== 'stairs') continue;
+        const d = Math.hypot(obs.x - cpu.x, obs.z - cpu.z);
+        if (d < bestStairDist) {
+          bestStairDist = d;
+          targetX = obs.x;
+          targetZ = obs.z;
+        }
+      }
+    }
+  } else if (persona === 'flanker') {
     const t = timeElapsed * 0.45 + cpu.joinedAt;
     targetX = Math.sin(t) * halfW * 0.82;
     targetZ = Math.cos(t * 0.8) * halfD * 0.82;
@@ -1014,17 +1239,18 @@ export function decideCpuAction(
     dz = rz;
   }
 
-  const yaw = Math.atan2(-dx, -dz);
-  const shouldSwim = onOwnInk && cpu.ink < 60 && Math.hypot(dx, dz) > 5 && cpu.weapon !== 'marker_roller';
+  const targetYaw = Math.atan2(-dx, -dz);
+  const shouldSwim = onOwnInk && cpu.ink < 55 && Math.hypot(dx, dz) > 5 && cpu.weapon !== 'marker_roller';
+  const patrolShoot = !shouldSwim && burstPhase <= Math.min(1, levelSpec.shootDutyCycle + 0.12);
 
   return {
     moveX: dx,
     moveZ: dz,
-    yaw,
+    yaw: steerAngleToward(cpu.yaw, targetYaw, maxTurnStep),
     pitch: -0.1,
-    shoot: !shouldSwim,
+    shoot: patrolShoot,
     submerge: shouldSwim,
-    jump: stuck || Math.sin(timeElapsed * 3.1 + cpu.joinedAt) > 0.96,
+    jump: stuck || Math.sin(timeElapsed * 3.1 + cpu.joinedAt) > levelSpec.jumpProbThreshold,
   };
 }
 

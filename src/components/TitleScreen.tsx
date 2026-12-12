@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { SlidersHorizontal } from 'lucide-react';
 
 interface TitleScreenProps {
   playerName: string;
@@ -6,6 +7,7 @@ interface TitleScreenProps {
   onQuickPlay: () => void;
   onOpenRoomModal: () => void;
   onSoloPractice: () => void;
+  onOpenControls: () => void;
 }
 
 export function TitleScreen({
@@ -14,6 +16,7 @@ export function TitleScreen({
   onQuickPlay,
   onOpenRoomModal,
   onSoloPractice,
+  onOpenControls,
 }: TitleScreenProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -137,6 +140,16 @@ export function TitleScreen({
               className="w-full cursor-pointer rounded-xl border-3 border-[#102033] bg-[#ffb703] px-5 py-3 text-lg font-black text-[#102033] shadow-[0_4px_0_#102033] transition-transform active:translate-y-0.5 hover:bg-[#ffc733]"
             >
               ひとりで練習
+            </button>
+
+            <button
+              type="button"
+              data-open-controls="true"
+              onClick={onOpenControls}
+              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-[#102033] bg-white px-4 py-2 text-sm font-black text-[#102033] shadow-[0_3px_0_#102033] transition-transform active:translate-y-0.5 hover:bg-slate-100"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-[#007799]" />
+              <span>操作設定（キー変更）</span>
             </button>
           </div>
         </div>

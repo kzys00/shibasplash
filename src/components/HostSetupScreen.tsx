@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Copy, Crown, MapPin, Send, Swords, Users } from 'lucide-react';
+import { ArrowLeft, Bot, Check, Copy, Crown, MapPin, Minus, Plus, Send, Sparkles, Swords, Users } from 'lucide-react';
+import { CPU_LEVEL_SPECS, MAX_ROOM_PLAYERS } from '../game/rules';
 import { STAGE_LIST } from '../game/stages';
-import type { ChatMessage, MatchConfig, RosterMember, RoomMode, StageId, TeamPalette } from '../game/types';
+import type { ChatMessage, CpuLevel, MatchConfig, RosterMember, RoomMode, StageId, TeamPalette } from '../game/types';
 
 interface HostSetupScreenProps {
   mode: RoomMode;
@@ -36,6 +37,9 @@ export function HostSetupScreen({
 
   const selectedStage = STAGE_LIST.find((s) => s.id === config.stageId) ?? STAGE_LIST[0];
   const humans = roster.filter((m) => !m.isCpu);
+  const maxCpus = Math.max(0, MAX_ROOM_PLAYERS - humans.length);
+  const clampedCpuCount = Math.max(0, Math.min(maxCpus, config.cpuCount));
+  const totalPlayers = humans.length + clampedCpuCount;
   const waitingGuests = humans.filter((m) => !m.isHost);
   const unreadyGuests = waitingGuests.filter((m) => !m.ready);
 
@@ -87,7 +91,7 @@ export function HostSetupScreen({
               <span>{mode === 'solo' ? 'ひとり練習 · ステージ設定' : 'ホスト設定メニュー'}</span>
             </div>
             <div className="font-pop-display text-sm sm:text-base font-black text-white">
-              マップ＆CPU設定
+              マップ＆CPU設定（最大8人）
             </div>
           </div>
 
@@ -114,12 +118,12 @@ export function HostSetupScreen({
         {/* Participant Wait Status Chips */}
         {mode !== 'solo' && (
           <div
-            className="flex flex-wrap items-center gap-1.5 rounded-xl border-3 border-[#102033] px-3 py-2 shadow-[0_4px_0_#102033] pointer-events-auto"
+            className="flex flex-wrap items-center gap-1.5 max-w-md rounded-xl border-3 border-[#102033] px-3 py-2 shadow-[0_4px_0_#102033] pointer-events-auto"
             style={{ backgroundColor: 'rgba(255, 253, 247, 0.94)' }}
           >
             <Users className="w-3.5 h-3.5 text-[#007799]" />
             <span className="text-[11px] font-black text-[#102033] mr-1">
-              参加者 ({humans.length}人)
+              参加者 ({humans.length}/{MAX_ROOM_PLAYERS}人)
             </span>
             {humans.map((m) => (
               <span
@@ -195,9 +199,9 @@ export function HostSetupScreen({
             {selectedStage.description}
           </p>
 
-          {/* Duration & CPU Count Controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-            <div className="flex items-center justify-between gap-2 rounded-xl border-2 border-[#102033]/15 bg-white px-3 py-2">
+          {/* Duration, Manual CPU Add (up to 8 players), & CPU Level */}
+          <div className="space-y-2.5 mb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[#102033]/15 bg-white px-3 py-2">
               <span className="text-xs font-black text-[#102033]">対戦時間</span>
               <div className="flex gap-1">
                 {[60, 90, 120, 180].map((sec) => (
@@ -217,24 +221,87 @@ export function HostSetupScreen({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 rounded-xl border-2 border-[#102033]/15 bg-white px-3 py-2">
-              <span className="text-xs font-black text-[#102033]">CPU人数</span>
-              <div className="flex gap-1">
-                {(mode === 'solo' ? [1, 3, 5] : [0, 1, 2, 3]).map((cnt) => (
+            {/* Manual CPU Add / Remove */}
+            <div className="rounded-xl border-2 border-[#102033]/15 bg-white px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Bot className="w-4 h-4 text-[#ff5a1f]" />
+                  <div>
+                    <div className="text-xs font-black text-[#102033]">
+                      CPU手動追加（合計 {totalPlayers} / {MAX_ROOM_PLAYERS}人）
+                    </div>
+                    <div className="text-[10px] font-bold text-[#102033]/65">
+                      人間 {humans.length}人 + CPU {clampedCpuCount}体（最大{maxCpus}体まで）
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
                   <button
-                    key={cnt}
                     type="button"
-                    data-cpu={cnt}
-                    onClick={() => onUpdateConfig({ cpuCount: cnt })}
-                    className={`cursor-pointer rounded-lg border-2 border-[#102033] px-2 py-0.5 text-[11px] font-black tabular-nums ${
-                      config.cpuCount === cnt
-                        ? 'bg-[#102033] text-white'
-                        : 'bg-white text-[#102033] hover:bg-slate-100'
-                    }`}
+                    aria-label="CPUを1体減らす"
+                    data-cpu-dec="true"
+                    disabled={clampedCpuCount <= 0}
+                    onClick={() => onUpdateConfig({ cpuCount: Math.max(0, clampedCpuCount - 1) })}
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border-2 border-[#102033] bg-slate-100 text-[#102033] hover:bg-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    {cnt === 0 ? 'なし' : `${cnt}体`}
+                    <Minus className="w-4 h-4" />
                   </button>
-                ))}
+
+                  <span
+                    data-testid="cpu-count-label"
+                    className="min-w-[54px] text-center text-sm font-black text-[#102033] tabular-nums"
+                  >
+                    {clampedCpuCount === 0 ? '0体' : `${clampedCpuCount}体`}
+                  </span>
+
+                  <button
+                    type="button"
+                    data-cpu-add="true"
+                    disabled={clampedCpuCount >= maxCpus}
+                    onClick={() =>
+                      onUpdateConfig({ cpuCount: Math.min(maxCpus, clampedCpuCount + 1) })
+                    }
+                    className="flex cursor-pointer items-center gap-1 rounded-lg border-2 border-[#102033] bg-[#ffb703] px-2.5 py-1 text-xs font-black text-[#102033] shadow-[0_2px_0_#102033] hover:bg-[#ffc733] disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>CPUを追加</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* CPU Difficulty Level */}
+            <div className="rounded-xl border-2 border-[#102033]/15 bg-white px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#007799]" />
+                  <span className="text-xs font-black text-[#102033]">CPUレベル（Gemini思考）</span>
+                </div>
+                <span className="text-[10px] font-bold text-[#007799]">
+                  {CPU_LEVEL_SPECS[config.cpuLevel]?.desc}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['easy', 'normal', 'hard'] as CpuLevel[]).map((lvl) => {
+                  const spec = CPU_LEVEL_SPECS[lvl];
+                  const active = config.cpuLevel === lvl;
+                  return (
+                    <button
+                      key={lvl}
+                      type="button"
+                      data-cpu-level={lvl}
+                      onClick={() => onUpdateConfig({ cpuLevel: lvl })}
+                      className={`cursor-pointer rounded-lg border-2 border-[#102033] px-2 py-1 text-xs font-black transition-colors ${
+                        active
+                          ? 'bg-[#00b4d8] text-white shadow-[0_2px_0_#102033]'
+                          : 'bg-slate-50 text-[#102033] hover:bg-slate-100'
+                      }`}
+                    >
+                      {spec.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>

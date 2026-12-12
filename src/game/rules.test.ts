@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CPU_LEVEL_SPECS,
+  DEFAULT_CONTROL_SETTINGS,
   DEFAULT_TEAM_PALETTE,
+  KEY_PAINT_CONTROL_PRESET,
+  MAX_ROOM_PLAYERS,
   TEAM_COLORS,
   TurfGrid,
   applyActiveTeamPalette,
@@ -12,9 +16,12 @@ import {
   canFireInWaitingRoom,
   decideCpuAction,
   determineWinner,
+  formatInputBindingLabel,
   generateRoomCode,
   getSupportHeightAt,
+  isControlActionHeld,
   isPointBlockedByObstacle,
+  matchesControlBinding,
   normalizeRoomCode,
   pickRandomTeamPalette,
   randomizeTeamsForMatch,
@@ -298,4 +305,93 @@ test('Teams and team color palettes randomize every match while staying balanced
   // Restore default palette
   applyActiveTeamPalette(DEFAULT_TEAM_PALETTE);
 });
+
+test('Weapon balance tones down Stamp Dualies DPS and stages support 8 players (4 spawns per team)', () => {
+  assert.equal(MAX_ROOM_PLAYERS, 8);
+  const shooter = getWeaponSpec('pen_shooter');
+  const dualies = getWeaponSpec('stamp_dualies');
+  const shooterDps = (shooter.damage * shooter.pellets) / shooter.cooldownSec;
+  const dualiesDps = (dualies.damage * dualies.pellets) / dualies.cooldownSec;
+  // Dualies were nerfed from ~444 DPS down to stay within balanced parity of shooter
+  assert.ok(dualiesDps < 260, `Expected nerfed Stamp Dualies DPS < 260, got ${dualiesDps}`);
+  assert.ok(Math.abs(dualiesDps - shooterDps) / shooterDps < 0.25);
+
+  for (const stage of STAGE_LIST) {
+    assert.ok(stage.orangeSpawns.length >= 4, `${stage.id} needs >= 4 orange spawns`);
+    assert.ok(stage.cyanSpawns.length >= 4, `${stage.id} needs >= 4 cyan spawns`);
+  }
+
+  const soloHuman: RosterMember[] = [
+    { id: 'h1', name: 'P1', team: 'orange', weapon: 'pen_shooter', ready: true, isHost: true, isCpu: false, joinedAt: 1 },
+  ];
+  const sevenCpus = buildCpuMembers(soloHuman, 7);
+  assert.equal(sevenCpus.length, 7);
+  const fullMatch = randomizeTeamsForMatch(soloHuman, 99);
+  assert.equal(fullMatch.length, 8);
+  assert.equal(fullMatch.filter((m) => m.team === 'orange').length, 4);
+  assert.equal(fullMatch.filter((m) => m.team === 'cyan').length, 4);
+});
+
+test('CPU difficulty levels scale gently and Gemini tactical orders guide CPU movement', () => {
+  assert.ok(CPU_LEVEL_SPECS.easy.cooldownMult > CPU_LEVEL_SPECS.normal.cooldownMult);
+  assert.ok(CPU_LEVEL_SPECS.normal.cooldownMult > CPU_LEVEL_SPECS.hard.cooldownMult);
+  assert.ok(CPU_LEVEL_SPECS.easy.aimJitterRad > CPU_LEVEL_SPECS.hard.aimJitterRad);
+  assert.ok(CPU_LEVEL_SPECS.hard.cooldownMult >= 1.4);
+
+  const stage = getStageSpec('school_buildings');
+  const turf = new TurfGrid(stage);
+  const cpu = makePlayer({
+    id: 'cpu-1',
+    team: 'orange',
+    isCpu: true,
+    ink: 80,
+    x: 0,
+    z: 0,
+    vx: 4,
+    vz: 2,
+    aiOrder: {
+      id: 'cpu-1',
+      mode: 'paint_flank',
+      targetX: 18,
+      targetZ: 8,
+      prefer2F: false,
+      reason: 'flank east wing',
+    },
+  });
+  const dec = decideCpuAction(cpu, [cpu], turf, stage, 1.0, 'easy', 0.05);
+  assert.ok(dec.moveX > 0 && dec.moveZ > 0);
+});
+
+test('Control settings allow remapping shooting from MouseLeft to keyboard keys', () => {
+  const heldDefault = isControlActionHeld(
+    DEFAULT_CONTROL_SETTINGS.shoot,
+    DEFAULT_CONTROL_SETTINGS.shootAlt,
+    new Set(),
+    true,
+    false,
+  );
+  assert.equal(heldDefault, true);
+
+  const heldKeyPresetWithClickOnly = isControlActionHeld(
+    KEY_PAINT_CONTROL_PRESET.shoot,
+    KEY_PAINT_CONTROL_PRESET.shootAlt,
+    new Set(),
+    true,
+    false,
+  );
+  assert.equal(heldKeyPresetWithClickOnly, false);
+
+  const heldKeyPresetWithJ = isControlActionHeld(
+    KEY_PAINT_CONTROL_PRESET.shoot,
+    KEY_PAINT_CONTROL_PRESET.shootAlt,
+    new Set(['KeyJ']),
+    false,
+    false,
+  );
+  assert.equal(heldKeyPresetWithJ, true);
+  assert.equal(matchesControlBinding('KeyJ', KEY_PAINT_CONTROL_PRESET.shoot, null), true);
+  assert.equal(formatInputBindingLabel('KeyJ'), 'J');
+  assert.equal(formatInputBindingLabel('MouseLeft'), '左クリック');
+});
+
 
