@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Film } from 'lucide-react';
 import type { HudSnapshot } from '../game/types';
 import { getWeaponSpec } from '../game/weapons';
 
@@ -59,11 +60,20 @@ export function PauseModal({ onResume, onRestart, onOpenControls, onTitle }: Pau
 interface ResultModalProps {
   hud: HudSnapshot;
   isHost: boolean;
+  hasReplay?: boolean;
+  onOpenReplay?: () => void;
   onPlayAgain: () => void;
   onTitle: () => void;
 }
 
-export function ResultModal({ hud, isHost, onPlayAgain, onTitle }: ResultModalProps) {
+export function ResultModal({
+  hud,
+  isHost,
+  hasReplay = false,
+  onOpenReplay,
+  onPlayAgain,
+  onTitle,
+}: ResultModalProps) {
   const won = hud.winner === hud.localTeam;
   const draw = hud.winner === 'draw';
   const total = Math.max(0.1, hud.orangePct + hud.cyanPct);
@@ -158,24 +168,38 @@ export function ResultModal({ hud, isHost, onPlayAgain, onTitle }: ResultModalPr
           ))}
         </div>
 
-        <div className="flex gap-3">
-          {isHost && (
+        <div className="flex flex-col gap-2.5">
+          {hasReplay && onOpenReplay && (
             <button
               type="button"
-              data-start="true"
-              onClick={onPlayAgain}
-              className="flex-1 cursor-pointer rounded-xl border-3 border-[#102033] bg-[#ffb703] px-4 py-3 text-base font-black text-[#102033] shadow-[0_4px_0_#102033]"
+              data-open-replay="true"
+              onClick={onOpenReplay}
+              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-3 border-[#102033] bg-[#00b4d8] px-4 py-3 text-base font-black text-white shadow-[0_4px_0_#102033] hover:bg-[#19c4e6]"
             >
-              もう一度遊ぶ
+              <Film className="w-5 h-5" />
+              <span>リプレイを見る・MP4保存</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={onTitle}
-            className="flex-1 cursor-pointer rounded-xl border-3 border-[#102033] bg-white px-4 py-3 text-base font-black text-[#102033] shadow-[0_4px_0_#102033]"
-          >
-            タイトルへ戻る
-          </button>
+
+          <div className="flex gap-3">
+            {isHost && (
+              <button
+                type="button"
+                data-start="true"
+                onClick={onPlayAgain}
+                className="flex-1 cursor-pointer rounded-xl border-3 border-[#102033] bg-[#ffb703] px-4 py-3 text-base font-black text-[#102033] shadow-[0_4px_0_#102033]"
+              >
+                もう一度遊ぶ
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onTitle}
+              className="flex-1 cursor-pointer rounded-xl border-3 border-[#102033] bg-white px-4 py-3 text-base font-black text-[#102033] shadow-[0_4px_0_#102033]"
+            >
+              タイトルへ戻る
+            </button>
+          </div>
         </div>
       </div>
     </div>

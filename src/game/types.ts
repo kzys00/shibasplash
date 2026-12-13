@@ -24,7 +24,29 @@ export type GamePhase =
   | 'host_setup'
   | 'playing'
   | 'paused'
-  | 'gameover';
+  | 'gameover'
+  | 'replay';
+
+export type BgmTrackId = 'title' | 'lobby' | 'battle' | 'climax' | 'victory' | 'defeat';
+
+export type ReplaySpeed = 0.5 | 1 | 1.5 | 2;
+
+export type ReplayCameraMode = 'follow' | 'pov' | 'overhead' | 'orbit';
+
+export type ReplaySfxKind =
+  | 'shot'
+  | 'splat'
+  | 'submerge_in'
+  | 'submerge_out'
+  | 'hit'
+  | 'ko'
+  | 'jump'
+  | 'bomb_throw'
+  | 'bomb_explode'
+  | 'special'
+  | 'nice'
+  | 'match_start'
+  | 'match_end';
 
 export type LobbyStage = 'weapon_select' | 'waiting_room' | 'host_setup';
 
@@ -313,4 +335,126 @@ export interface HudSnapshot {
     splats: number;
     paintedCells: number;
   }>;
+}
+
+export interface ReplayRosterMember {
+  id: string;
+  name: string;
+  team: TeamId;
+  weapon: WeaponId;
+  isCpu: boolean;
+}
+
+export interface ReplayPlayerFrame {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  ink: number;
+  submerging: boolean;
+  shooting: boolean;
+  alive: boolean;
+  specialActive: boolean;
+}
+
+export interface ReplayFrame {
+  t: number;
+  timeRemaining: number;
+  orangePct: number;
+  cyanPct: number;
+  players: ReplayPlayerFrame[];
+}
+
+export interface ReplaySplatEvent {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  team: TeamId;
+}
+
+export interface ReplayShotEvent {
+  t: number;
+  ownerId: string;
+  team: TeamId;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  paintRadius: number;
+  damage: number;
+  gravity: number;
+  life: number;
+}
+
+export interface ReplayBombEvent {
+  t: number;
+  ownerId: string;
+  team: TeamId;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+export interface ReplayBurstEvent {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  team: TeamId;
+  count: number;
+}
+
+export interface ReplayAudioCue {
+  t: number;
+  kind: ReplaySfxKind;
+}
+
+export interface ReplayData {
+  id: string;
+  recordedAt: number;
+  stageId: StageId;
+  stageName: string;
+  durationSec: number; // actual recorded match duration
+  matchConfigDurationSec: number;
+  localPlayerId: string;
+  teamPalette: TeamPalette;
+  winner: TeamId | 'draw';
+  orangePct: number;
+  cyanPct: number;
+  roster: ReplayRosterMember[];
+  scoreboard: HudSnapshot['scoreboard'];
+  initialCells: Uint8Array;
+  initialUpperCells: Uint8Array;
+  frames: ReplayFrame[];
+  splats: ReplaySplatEvent[];
+  shots: ReplayShotEvent[];
+  bombs: ReplayBombEvent[];
+  bursts: ReplayBurstEvent[];
+  audioCues: ReplayAudioCue[];
+}
+
+export interface ReplayPlaybackSnapshot {
+  playing: boolean;
+  currentTime: number;
+  duration: number;
+  speed: ReplaySpeed;
+  cameraMode: ReplayCameraMode;
+  targetPlayerId: string;
+  timeRemaining: number;
+  orangePct: number;
+  cyanPct: number;
+  bgmEnabled: boolean;
 }

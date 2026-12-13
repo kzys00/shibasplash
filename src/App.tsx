@@ -4,6 +4,7 @@ import { GameHud } from './components/GameHud';
 import { HostSetupScreen } from './components/HostSetupScreen';
 import { LobbyModal } from './components/LobbyModal';
 import { PauseModal, ResultModal } from './components/PauseAndResultModal';
+import { ReplayOverlay } from './components/ReplayOverlay';
 import { TitleScreen } from './components/TitleScreen';
 import { WaitingRoomOverlay } from './components/WaitingRoomOverlay';
 import { WeaponSelectScreen } from './components/WeaponSelectScreen';
@@ -23,6 +24,8 @@ import type {
   HudSnapshot,
   LobbyStage,
   MatchConfig,
+  ReplayData,
+  ReplayPlaybackSnapshot,
   RosterMember,
   RoomMode,
   StageId,
@@ -111,6 +114,19 @@ export default function App() {
   const [errorText, setErrorText] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [replayData, setReplayData] = useState<ReplayData | null>(null);
+  const [replaySnapshot, setReplaySnapshot] = useState<ReplayPlaybackSnapshot>({
+    playing: false,
+    currentTime: 0,
+    duration: 0,
+    speed: 1,
+    cameraMode: 'follow',
+    targetPlayerId: '',
+    timeRemaining: 0,
+    orangePct: 0,
+    cyanPct: 0,
+    bgmEnabled: true,
+  });
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -189,6 +205,8 @@ export default function App() {
         setPhase(nextPhase);
       },
       (msg) => setAiError(msg),
+      (data) => setReplayData(data),
+      (snap) => setReplaySnapshot(snap),
     );
     ctrl.setControlSettings(loadControlSettings());
     controllerRef.current = ctrl;
@@ -199,11 +217,13 @@ export default function App() {
       const wp = (params.get('weapon') as WeaponId) || 'pen_shooter';
       const cpusParam = params.get('cpus');
       const cpuCnt = cpusParam !== null ? Math.max(0, Math.min(7, Number(cpusParam) || 0)) : 3;
+      const durParam = params.get('duration');
+      const durSec = durParam !== null ? Math.max(3, Math.min(300, Number(durParam) || 90)) : 90;
       const lvlParam = params.get('cpuLevel') as CpuLevel | null;
       const cpuLvl: CpuLevel =
         lvlParam === 'easy' || lvlParam === 'normal' || lvlParam === 'hard' ? lvlParam : 'normal';
       skipNextCountdownRef.current = true;
-      net.startSolo('プレイヤー', st, wp, 90, cpuCnt, cpuLvl);
+      net.startSolo('プレイヤー', st, wp, durSec, cpuCnt, cpuLvl);
     }
 
     return () => {
@@ -317,6 +337,8 @@ export default function App() {
       {phase === 'title' && !connectModalOpen && (
         <TitleScreen
           playerName={playerName}
+          muted={muted}
+          onToggleMute={toggleMute}
           onChangeName={setPlayerName}
           onQuickPlay={handleQuickPlay}
           onOpenRoomModal={handleOpenRoomModal}
@@ -356,6 +378,8 @@ export default function App() {
           roster={lobbyState.roster}
           statusText={statusText}
           controls={controls}
+          muted={muted}
+          onToggleMute={toggleMute}
           onSelectWeapon={handleSelectWeapon}
           onToggleReady={handleToggleReady}
           onOpenControls={() => setControlsModalOpen(true)}
@@ -371,6 +395,8 @@ export default function App() {
           roster={lobbyState.roster}
           teamPalette={lobbyState.teamPalette}
           chatMessages={chatMessages}
+          muted={muted}
+          onToggleMute={toggleMute}
           onUpdateConfig={handleUpdateConfig}
           onStartMatch={handleStartMatch}
           onBackToWeaponSelect={() => networkRef.current?.setLocalReady(false)}
@@ -437,8 +463,25 @@ export default function App() {
         <ResultModal
           hud={hud}
           isHost={lobbyState.isHost || lobbyState.mode === 'solo'}
+          hasReplay={Boolean(replayData)}
+          onOpenReplay={() => {
+            if (replayData) {
+              controllerRef.current?.enterReplay(replayData);
+            }
+          }}
           onPlayAgain={handlePlayAgain}
           onTitle={handleBackToTitle}
+        />
+      )}
+
+      {phase === 'replay' && replayData && (
+        <ReplayOverlay
+          data={replayData}
+          snapshot={replaySnapshot}
+          controller={controllerRef.current}
+          muted={muted}
+          onToggleMute={toggleMute}
+          onExit={() => controllerRef.current?.exitReplay()}
         />
       )}
 

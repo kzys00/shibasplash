@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, Check, Copy, Crown, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Crown, SlidersHorizontal, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { formatInputBindingLabel } from '../game/rules';
 import type { ControlSettings, RosterMember, RoomMode, TeamId, TeamPalette, WeaponId } from '../game/types';
 import { WEAPON_LIST, getWeaponSpec } from '../game/weapons';
@@ -14,6 +14,8 @@ interface WeaponSelectScreenProps {
   roster: RosterMember[];
   statusText: string;
   controls: ControlSettings;
+  muted: boolean;
+  onToggleMute: () => void;
   onSelectWeapon: (weapon: WeaponId) => void;
   onToggleReady: () => void;
   onOpenControls: () => void;
@@ -44,6 +46,8 @@ export function WeaponSelectScreen({
   roster,
   statusText,
   controls,
+  muted,
+  onToggleMute,
   onSelectWeapon,
   onToggleReady,
   onOpenControls,
@@ -90,6 +94,16 @@ export function WeaponSelectScreen({
           >
             <ArrowLeft className="w-4 h-4" />
             <span>戻る</span>
+          </button>
+
+          <button
+            type="button"
+            data-mute-toggle="true"
+            aria-label={muted ? '音声ミュート解除' : '音声ミュート'}
+            onClick={onToggleMute}
+            className="flex cursor-pointer items-center gap-1 rounded-xl border-3 border-[#102033] bg-white px-2.5 py-1.5 text-xs font-black text-[#102033] shadow-[0_4px_0_#102033] hover:bg-slate-100"
+          >
+            {muted ? <VolumeX className="w-4 h-4 text-rose-500" /> : <Volume2 className="w-4 h-4 text-[#007799]" />}
           </button>
 
           <div

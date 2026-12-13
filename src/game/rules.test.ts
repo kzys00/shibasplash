@@ -511,3 +511,98 @@ test('Online network RLE compression, paint coalescing, and compact player packi
   assert.equal((tuple[12] & 8) !== 0, true);
 });
 
+test('All 6 BGM tracks are rich multi-section compositions (not monotonous loops)', async () => {
+  const { compileBgmTrack, midiToFreq } = await import('./bgm');
+  const trackIds = ['title', 'lobby', 'battle', 'climax', 'victory', 'defeat'] as const;
+
+  for (const id of trackIds) {
+    const compiled = compileBgmTrack(id);
+    assert.ok(compiled.totalBars >= 16, `${id} should span >= 16 bars, got ${compiled.totalBars}`);
+    assert.ok(compiled.spec.sections.length >= 2, `${id} should have multiple sections`);
+    const uniqueLeads = new Set(
+      compiled.steps.map((s) => s.leadNote).filter((n): n is number => n !== null),
+    );
+    const uniqueChords = new Set(compiled.steps.map((s) => s.chordNotes.join(',')));
+    const drumSteps = compiled.steps.filter((s) => s.kick > 0 || s.snare > 0).length;
+    assert.ok(uniqueLeads.size >= 6, `${id} should use rich melodic range`);
+    assert.ok(uniqueChords.size >= 4, `${id} should progress through >= 4 distinct chords`);
+    assert.ok(drumSteps >= 20, `${id} should have active drum groove`);
+  }
+
+  assert.ok(Math.abs(midiToFreq(69) - 440) < 0.001);
+});
+
+test('ReplayRecorder, seeking interpolation, camera viewpoints, and MP4 header validation work cleanly', async () => {
+  const {
+    ReplayRecorder,
+    computeReplayCameraPose,
+    findEventCursorAtTime,
+    getReplayBgmTrackAtTime,
+    lerpAngle,
+    sampleReplayFrameAt,
+  } = await import('./replay');
+  const { formatReplayFilename, isValidMp4Buffer } = await import('./replayExporter');
+
+  const stage = getStageSpec('chuo_courtyard');
+  const turf = new TurfGrid(stage);
+  turf.reset(stage);
+
+  const p1 = makePlayer({ id: 'p1', name: 'P1', team: 'orange', x: 0, z: 0, yaw: 0.1 });
+  const p2 = makePlayer({ id: 'p2', name: 'CPU1', team: 'cyan', isCpu: true, x: 4, z: -3, yaw: Math.PI });
+
+  const rec = new ReplayRecorder();
+  rec.begin({
+    stageId: stage.id,
+    stageName: stage.name,
+    matchConfigDurationSec: 60,
+    localPlayerId: 'p1',
+    teamPalette: DEFAULT_TEAM_PALETTE,
+    roster: [
+      { id: 'p1', name: 'P1', team: 'orange', weapon: 'pen_shooter', isCpu: false },
+      { id: 'p2', name: 'CPU1', team: 'cyan', weapon: 'marker_roller', isCpu: true },
+    ],
+    initialCells: turf.cells,
+    initialUpperCells: turf.upperCells,
+  });
+
+  rec.maybeRecordFrame(0, 60, 5, 5, [p1, p2], true);
+  rec.recordSplat(0.2, 2, 0, 2, 1.5, 'orange');
+  rec.recordAudioCue(0.2, 'shot');
+  p1.x = 4;
+  p1.yaw = -0.1;
+  rec.maybeRecordFrame(1.0, 25, 18, 12, [p1, p2], true);
+
+  const data = rec.finalize(1.0, 'orange', 18, 12, [], [p1, p2])!;
+  assert.ok(data);
+  assert.equal(data.frames.length, 2);
+  assert.equal(data.splats.length, 1);
+  assert.equal(data.audioCues.length, 1);
+
+  // Shortest-arc angle interpolation wraps cleanly across PI/-PI
+  const wrapped = lerpAngle(Math.PI - 0.1, -Math.PI + 0.1, 0.5);
+  assert.ok(Math.abs(Math.abs(wrapped) - Math.PI) < 0.05);
+
+  const mid = sampleReplayFrameAt(data.frames, 0.5)!;
+  assert.ok(Math.abs(mid.players[0].x - 2.0) < 0.01);
+  assert.equal(findEventCursorAtTime(data.splats, 0.1), 0);
+  assert.equal(findEventCursorAtTime(data.splats, 0.2), 1);
+
+  assert.equal(getReplayBgmTrackAtTime(data, 0), 'battle');
+  assert.equal(getReplayBgmTrackAtTime(data, 1.0), 'climax');
+
+  const pov = computeReplayCameraPose('pov', mid.players[0], stage, 0.5);
+  assert.equal(pov.hideTargetRig, true);
+  const follow = computeReplayCameraPose('follow', mid.players[0], stage, 0.5);
+  assert.equal(follow.hideTargetRig, false);
+  const overhead = computeReplayCameraPose('overhead', mid.players[0], stage, 0.5);
+  assert.ok(overhead.posY >= 20);
+  const orbit = computeReplayCameraPose('orbit', mid.players[0], stage, 0.5);
+  assert.ok(Number.isFinite(orbit.posX) && Number.isFinite(orbit.posZ));
+
+  const validHeader = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+  assert.equal(isValidMp4Buffer(validHeader), true);
+  assert.equal(isValidMp4Buffer(new Uint8Array([1, 2, 3, 4])), false);
+  assert.ok(formatReplayFilename(Date.now(), 2).endsWith('-2x.mp4'));
+});
+
+

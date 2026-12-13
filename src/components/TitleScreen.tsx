@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
-import { SlidersHorizontal } from 'lucide-react';
+import { SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
 
 interface TitleScreenProps {
   playerName: string;
+  muted: boolean;
+  onToggleMute: () => void;
   onChangeName: (name: string) => void;
   onQuickPlay: () => void;
   onOpenRoomModal: () => void;
@@ -12,6 +14,8 @@ interface TitleScreenProps {
 
 export function TitleScreen({
   playerName,
+  muted,
+  onToggleMute,
   onChangeName,
   onQuickPlay,
   onOpenRoomModal,
@@ -142,15 +146,33 @@ export function TitleScreen({
               ひとりで練習
             </button>
 
-            <button
-              type="button"
-              data-open-controls="true"
-              onClick={onOpenControls}
-              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-[#102033] bg-white px-4 py-2 text-sm font-black text-[#102033] shadow-[0_3px_0_#102033] transition-transform active:translate-y-0.5 hover:bg-slate-100"
-            >
-              <SlidersHorizontal className="w-4 h-4 text-[#007799]" />
-              <span>操作・描画軽量化設定</span>
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                data-open-controls="true"
+                onClick={onOpenControls}
+                className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-[#102033] bg-white px-4 py-2 text-sm font-black text-[#102033] shadow-[0_3px_0_#102033] transition-transform active:translate-y-0.5 hover:bg-slate-100"
+              >
+                <SlidersHorizontal className="w-4 h-4 text-[#007799]" />
+                <span>操作・描画軽量化設定</span>
+              </button>
+
+              <button
+                type="button"
+                data-mute-toggle="true"
+                aria-label={muted ? '音声ミュート解除' : '音声ミュート'}
+                onClick={onToggleMute}
+                className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border-2 border-[#102033] bg-white px-3.5 py-2 text-sm font-black text-[#102033] shadow-[0_3px_0_#102033] transition-transform active:translate-y-0.5 hover:bg-slate-100"
+                title="BGM / 効果音 (Mキー)"
+              >
+                {muted ? (
+                  <VolumeX className="w-4 h-4 text-rose-500" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-[#007799]" />
+                )}
+                <span>{muted ? 'OFF' : 'BGM'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Bot, Check, Copy, Crown, MapPin, Minus, Plus, Send, Sparkles, Swords, Users } from 'lucide-react';
+import { ArrowLeft, Bot, Check, Copy, Crown, MapPin, Minus, Plus, Send, Sparkles, Swords, Users, Volume2, VolumeX } from 'lucide-react';
 import { CPU_LEVEL_SPECS, MAX_ROOM_PLAYERS } from '../game/rules';
 import { STAGE_LIST } from '../game/stages';
 import type { ChatMessage, CpuLevel, MatchConfig, RosterMember, RoomMode, StageId, TeamPalette } from '../game/types';
@@ -11,6 +11,8 @@ interface HostSetupScreenProps {
   roster: RosterMember[];
   teamPalette: TeamPalette;
   chatMessages: ChatMessage[];
+  muted: boolean;
+  onToggleMute: () => void;
   onUpdateConfig: (partial: Partial<MatchConfig>) => void;
   onStartMatch: () => void;
   onBackToWeaponSelect: () => void;
@@ -25,6 +27,8 @@ export function HostSetupScreen({
   roster,
   teamPalette,
   chatMessages,
+  muted,
+  onToggleMute,
   onUpdateConfig,
   onStartMatch,
   onBackToWeaponSelect,
@@ -80,6 +84,16 @@ export function HostSetupScreen({
             className="cursor-pointer rounded-xl border-3 border-[#102033] bg-slate-100 px-3 py-1.5 text-xs font-black text-[#102033] shadow-[0_4px_0_#102033] hover:bg-slate-200"
           >
             タイトルへ
+          </button>
+
+          <button
+            type="button"
+            data-mute-toggle="true"
+            aria-label={muted ? '音声ミュート解除' : '音声ミュート'}
+            onClick={onToggleMute}
+            className="flex cursor-pointer items-center gap-1 rounded-xl border-3 border-[#102033] bg-white px-2.5 py-1.5 text-xs font-black text-[#102033] shadow-[0_4px_0_#102033] hover:bg-slate-100"
+          >
+            {muted ? <VolumeX className="w-4 h-4 text-rose-500" /> : <Volume2 className="w-4 h-4 text-[#007799]" />}
           </button>
 
           <div

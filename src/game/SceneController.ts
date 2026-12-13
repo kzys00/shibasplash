@@ -46,7 +46,15 @@ import {
   type CompactShootTuple,
 } from './rules';
 import { WAITING_CLASSROOM_PRACTICE_X, WAITING_CLASSROOM_STAGE, getStageSpec } from './stages';
+import {
+  ReplayRecorder,
+  computeReplayCameraPose,
+  findEventCursorAtTime,
+  getReplayBgmTrackAtTime,
+  sampleReplayFrameAt,
+} from './replay';
 import type {
+  BgmTrackId,
   ControlSettings,
   CpuAiOrder,
   CpuLevel,
@@ -56,6 +64,11 @@ import type {
   InkProjectile,
   KillFeedItem,
   PlayerState,
+  ReplayCameraMode,
+  ReplayData,
+  ReplayPlaybackSnapshot,
+  ReplaySfxKind,
+  ReplaySpeed,
   RosterMember,
   StageId,
   StageSpec,
@@ -186,23 +199,61 @@ export class SceneController {
   private camPosCurrent = new THREE.Vector3(14, 11.2, 8);
   private camTargetCurrent = new THREE.Vector3(4, 2.2, 0);
 
+  // Replay recording & playback state
+  private replayRecorder = new ReplayRecorder();
+  private lastReplayData: ReplayData | null = null;
+  private matchConfigDurationSec = 90;
+  private onReplayReady?: (data: ReplayData | null) => void;
+  private onReplayUpdate?: (snap: ReplayPlaybackSnapshot) => void;
+
+  private replayData: ReplayData | null = null;
+  private replayPlaying = false;
+  private replayTime = 0;
+  private replaySpeed: ReplaySpeed = 1;
+  private replayCameraMode: ReplayCameraMode = 'follow';
+  private replayTargetId = '';
+  private replayBgmEnabled = true;
+  private replaySplatCursor = 0;
+  private replayShotCursor = 0;
+  private replayBombCursor = 0;
+  private replayBurstCursor = 0;
+  private replayCueCursor = 0;
+  private replayOrangePct = 0;
+  private replayCyanPct = 0;
+  private replayTimeRemaining = 0;
+  private lastReplayUiEmit = 0;
+
+  // Export lock & saved viewport
+  private exportingReplay = false;
+  private savedExportViewport: { width: number; height: number; pixelRatio: number } | null = null;
+
   constructor(
     container: HTMLElement,
     network: PeerNetworkManager,
     onHudUpdate: (hud: HudSnapshot) => void,
     onPhaseChange: (phase: GamePhase) => void,
     onAiError?: (message: string | null) => void,
+    onReplayReady?: (data: ReplayData | null) => void,
+    onReplayUpdate?: (snap: ReplayPlaybackSnapshot) => void,
   ) {
     this.container = container;
     this.network = network;
     this.onHudUpdate = onHudUpdate;
     this.onPhaseChange = onPhaseChange;
     this.onAiError = onAiError;
+    this.onReplayReady = onReplayReady;
+    this.onReplayUpdate = onReplayUpdate;
 
     this.network.setTurfProvider(() => ({
       cells: this.turf.cells,
       upperCells: this.turf.upperCells,
     }));
+    soundEngine.setSfxObserver((kind: ReplaySfxKind) => {
+      if (this.phase === 'playing' && this.replayRecorder.isRecording()) {
+        this.replayRecorder.recordAudioCue(this.matchElapsed, kind);
+      }
+    });
+    soundEngine.setBgmTrack('title');
     this.initThree();
     this.initPools();
     this.bindEvents();
@@ -523,6 +574,9 @@ export class SceneController {
   }
 
   enterTitle(): void {
+    this.replayRecorder.cancel();
+    this.replayData = null;
+    this.replayPlaying = false;
     this.clearShowcase();
     this.clearEntities();
     this.loadStageSpec(getStageSpec('chuo_courtyard'), false);
@@ -925,6 +979,34 @@ export class SceneController {
     }
   }
 
+  private syncBgmForPhase(next: GamePhase): void {
+    if (next === 'title') {
+      soundEngine.setBgmDucked(false);
+      soundEngine.setBgmTrack('title');
+    } else if (next === 'weapon_select' || next === 'host_setup' || next === 'waiting_room') {
+      soundEngine.setBgmDucked(false);
+      soundEngine.setBgmTrack('lobby');
+    } else if (next === 'playing') {
+      soundEngine.setBgmDucked(false);
+      const track: BgmTrackId = this.timeRemaining <= 30 && this.countdownTimer <= 0 ? 'climax' : 'battle';
+      soundEngine.setBgmTrack(track);
+    } else if (next === 'paused') {
+      soundEngine.setBgmDucked(true);
+    } else if (next === 'gameover') {
+      soundEngine.setBgmDucked(false);
+      const local = this.players.get(this.localPlayerId);
+      const didWin = this.winner !== null && this.winner === (local?.team ?? 'orange');
+      soundEngine.setBgmTrack(didWin ? 'victory' : 'defeat');
+    } else if (next === 'replay') {
+      soundEngine.setBgmDucked(false);
+      if (!this.replayBgmEnabled || !this.replayPlaying) {
+        soundEngine.setBgmTrack(null);
+      } else if (this.replayData) {
+        soundEngine.setBgmTrack(getReplayBgmTrackAtTime(this.replayData, this.replayTime));
+      }
+    }
+  }
+
   setPhase(next: GamePhase): void {
     this.phase = next;
     document.body.dataset.state = next;
@@ -938,8 +1020,40 @@ export class SceneController {
         document.activeElement.blur();
       }
     }
+    this.syncBgmForPhase(next);
     this.onPhaseChange(next);
     this.emitHudNow();
+  }
+
+  private beginReplayRecordingIfNeeded(): void {
+    if (this.replayRecorder.isRecording()) return;
+    if (this.phase !== 'playing' || this.countdownTimer > 0) return;
+    const rosterList = Array.from(this.players.values()).map((p) => ({
+      id: p.id,
+      name: p.name,
+      team: p.team,
+      weapon: p.weapon,
+      isCpu: p.isCpu,
+    }));
+    this.replayRecorder.begin({
+      stageId: this.currentStage.id,
+      stageName: this.currentStage.name,
+      matchConfigDurationSec: this.matchConfigDurationSec,
+      localPlayerId: this.localPlayerId,
+      teamPalette: getActiveTeamPalette(),
+      roster: rosterList,
+      initialCells: this.turf.cells,
+      initialUpperCells: this.turf.upperCells,
+    });
+    const stats = this.turf.getStats();
+    this.replayRecorder.maybeRecordFrame(
+      this.matchElapsed,
+      this.timeRemaining,
+      stats.orangePct,
+      stats.cyanPct,
+      this.players.values(),
+      true,
+    );
   }
 
   startMatch(
@@ -953,6 +1067,12 @@ export class SceneController {
     teamPalette?: TeamPalette,
     cpuLevel: CpuLevel = 'normal',
   ): void {
+    this.replayRecorder.cancel();
+    this.replayData = null;
+    this.replayPlaying = false;
+    this.lastReplayData = null;
+    this.onReplayReady?.(null);
+
     if (teamPalette) {
       applyActiveTeamPalette(teamPalette);
     }
@@ -966,6 +1086,7 @@ export class SceneController {
 
     this.localPlayerId = localId;
     this.winner = null;
+    this.matchConfigDurationSec = durationSec;
     this.timeRemaining = initialTimeRemaining || durationSec;
     this.matchElapsed = 0;
     this.countdownTimer = skipCountdown || Boolean(turfSnapshot) ? 0 : 4.2;
@@ -1074,6 +1195,9 @@ export class SceneController {
     }
 
     this.setPhase('playing');
+    if (this.countdownTimer <= 0) {
+      this.beginReplayRecordingIfNeeded();
+    }
     soundEngine.playMatchStart();
   }
 
@@ -1307,10 +1431,12 @@ export class SceneController {
       const now = performance.now();
       const rawDt = (now - this.lastTickMs) / 1000;
       this.lastTickMs = now;
-      const dt = Math.min(Math.max(0, rawDt), 0.05);
-      const realDt = Math.min(Math.max(0, rawDt), 0.25);
-      this.update(dt, realDt);
-      this.renderer.render(this.scene, this.camera);
+      if (!this.exportingReplay) {
+        const dt = Math.min(Math.max(0, rawDt), 0.05);
+        const realDt = Math.min(Math.max(0, rawDt), 0.25);
+        this.update(dt, realDt);
+        this.renderer.render(this.scene, this.camera);
+      }
 
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
@@ -1370,6 +1496,11 @@ export class SceneController {
       return;
     }
 
+    if (this.phase === 'replay') {
+      this.updateReplayLoop(realDt);
+      return;
+    }
+
     if (this.phase !== 'playing' && this.phase !== 'waiting_room') {
       return;
     }
@@ -1393,6 +1524,10 @@ export class SceneController {
       return;
     }
 
+    if (this.phase === 'playing') {
+      this.beginReplayRecordingIfNeeded();
+    }
+
     this.cameraTrauma = Math.max(0, this.cameraTrauma - dt * 1.8);
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
@@ -1403,6 +1538,9 @@ export class SceneController {
     // Match timer (authoritative on host / solo during active 'playing' phase only)
     if (this.phase === 'playing') {
       this.matchElapsed += dt;
+      if (this.timeRemaining <= 30 && soundEngine.getBgmTrack() === 'battle') {
+        soundEngine.setBgmTrack('climax');
+      }
       if (this.network.isHost || this.network.mode === 'solo') {
         this.timeRemaining = Math.max(0, this.timeRemaining - dt);
         if (this.network.mode !== 'solo') {
@@ -1567,7 +1705,19 @@ export class SceneController {
       }
     }
 
-    // 8. Throttled HUD emission (<= 10Hz)
+    // 8. Record replay timeline frame (~20Hz)
+    if (this.phase === 'playing' && this.replayRecorder.isRecording()) {
+      const stats = this.turf.getStats();
+      this.replayRecorder.maybeRecordFrame(
+        this.matchElapsed,
+        this.timeRemaining,
+        stats.orangePct,
+        stats.cyanPct,
+        this.players.values(),
+      );
+    }
+
+    // 9. Throttled HUD emission (<= 10Hz)
     if (nowSec - this.lastHudEmit > 0.1) {
       this.lastHudEmit = nowSec;
       this.emitHudNow();
@@ -2000,6 +2150,23 @@ export class SceneController {
     slot.life = life;
     slot.dripDist = 0;
     slot.active = true;
+    if (this.phase === 'playing' && this.replayRecorder.isRecording()) {
+      this.replayRecorder.recordShot(
+        this.matchElapsed,
+        ownerId,
+        team,
+        x,
+        y,
+        z,
+        vx,
+        vy,
+        vz,
+        paintRadius,
+        damage,
+        gravity,
+        life,
+      );
+    }
   }
 
   private spawnBomb(
@@ -2024,6 +2191,9 @@ export class SceneController {
     slot.vz = vz;
     slot.fuse = 1.05;
     slot.active = true;
+    if (this.phase === 'playing' && this.replayRecorder.isRecording()) {
+      this.replayRecorder.recordBomb(this.matchElapsed, ownerId, team, x, y, z, vx, vy, vz);
+    }
   }
 
   private stepProjectiles(dt: number): void {
@@ -2044,7 +2214,9 @@ export class SceneController {
       p.z += stepDz;
       p.dripDist += Math.hypot(stepDx, stepDz);
 
+      const isReplay = this.phase === 'replay';
       if (
+        !isReplay &&
         p.dripDist >= 3.4 &&
         Math.abs(p.x) <= halfW &&
         Math.abs(p.z) <= halfD &&
@@ -2066,7 +2238,7 @@ export class SceneController {
         }
       }
 
-      const allowDamage = canDamagePlayersInPhase(this.phase);
+      const allowDamage = !isReplay && canDamagePlayersInPhase(this.phase);
       let hitSomething = false;
       for (const target of this.players.values()) {
         if (!target.alive || target.team === p.team || target.invulnTimer > 0) continue;
@@ -2080,7 +2252,9 @@ export class SceneController {
           p.y <= target.y + targetHeight
         ) {
           hitSomething = true;
-          this.spawnBurst(p.x, p.y, p.z, p.team, 6);
+          if (!isReplay) {
+            this.spawnBurst(p.x, p.y, p.z, p.team, 6);
+          }
           if (!allowDamage) {
             break;
           }
@@ -2113,27 +2287,29 @@ export class SceneController {
           blockCheck.blocked)
       ) {
         hitSomething = true;
-        const clampedX = THREE.MathUtils.clamp(p.x, -halfW + 0.2, halfW - 0.2);
-        const clampedZ = THREE.MathUtils.clamp(p.z, -halfD + 0.2, halfD - 0.2);
-        let splatY = p.y <= 0.1 ? 0 : p.y;
-        if (
-          blockCheck.hitObstacle?.kind === 'upper_floor' &&
-          p.y >= blockCheck.hitObstacle.height - 0.65
-        ) {
-          splatY = blockCheck.hitObstacle.height;
-        }
-        const cells = this.applySplat(clampedX, clampedZ, p.paintRadius, p.team, splatY);
-        const owner = this.players.get(p.ownerId);
-        if (owner) {
-          owner.paintedCells += cells;
-          if (owner.specialActiveTimer <= 0) {
-            owner.specialCharge = Math.min(100, owner.specialCharge + cells * 0.35);
+        if (!isReplay) {
+          const clampedX = THREE.MathUtils.clamp(p.x, -halfW + 0.2, halfW - 0.2);
+          const clampedZ = THREE.MathUtils.clamp(p.z, -halfD + 0.2, halfD - 0.2);
+          let splatY = p.y <= 0.1 ? 0 : p.y;
+          if (
+            blockCheck.hitObstacle?.kind === 'upper_floor' &&
+            p.y >= blockCheck.hitObstacle.height - 0.65
+          ) {
+            splatY = blockCheck.hitObstacle.height;
           }
-        }
-        this.spawnBurst(clampedX, Math.max(0.2, p.y), clampedZ, p.team, 5);
-        if (p.ownerId === this.localPlayerId) {
-          soundEngine.playSplatLand();
-          this.queueNetworkPaint(clampedX, splatY, clampedZ, p.paintRadius, p.team);
+          const cells = this.applySplat(clampedX, clampedZ, p.paintRadius, p.team, splatY);
+          const owner = this.players.get(p.ownerId);
+          if (owner) {
+            owner.paintedCells += cells;
+            if (owner.specialActiveTimer <= 0) {
+              owner.specialCharge = Math.min(100, owner.specialCharge + cells * 0.35);
+            }
+          }
+          this.spawnBurst(clampedX, Math.max(0.2, p.y), clampedZ, p.team, 5);
+          if (p.ownerId === this.localPlayerId) {
+            soundEngine.playSplatLand();
+            this.queueNetworkPaint(clampedX, splatY, clampedZ, p.paintRadius, p.team);
+          }
         }
       }
 
@@ -2186,44 +2362,45 @@ export class SceneController {
 
       if (b.fuse <= 0) {
         b.active = false;
-
-        const cells = this.applySplat(b.x, b.z, 3.9, b.team, b.y);
-        const owner = this.players.get(b.ownerId);
-        if (owner) {
-          owner.paintedCells += cells;
-          if (owner.specialActiveTimer <= 0) {
-            owner.specialCharge = Math.min(100, owner.specialCharge + cells * 0.4 + 6);
+        if (this.phase !== 'replay') {
+          const cells = this.applySplat(b.x, b.z, 3.9, b.team, b.y);
+          const owner = this.players.get(b.ownerId);
+          if (owner) {
+            owner.paintedCells += cells;
+            if (owner.specialActiveTimer <= 0) {
+              owner.specialCharge = Math.min(100, owner.specialCharge + cells * 0.4 + 6);
+            }
           }
-        }
-        this.spawnBurst(b.x, b.y + 0.55, b.z, b.team, 24);
-        soundEngine.playBombExplode();
-        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.26);
+          this.spawnBurst(b.x, b.y + 0.55, b.z, b.team, 24);
+          soundEngine.playBombExplode();
+          this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.26);
 
-        if (canDamagePlayersInPhase(this.phase)) {
-          for (const target of this.players.values()) {
-            if (!target.alive || target.team === b.team || target.invulnTimer > 0) continue;
-            const dist = Math.hypot(target.x - b.x, target.z - b.z);
-            if (dist < 4.2 && Math.abs(target.y - b.y) < 2.6) {
-              const dmg = dist < 2.0 ? 85 : 55;
-              if (
-                target.id === this.localPlayerId ||
-                (target.isCpu && (this.network.isHost || this.network.mode === 'solo'))
-              ) {
-                this.damagePlayer(target, dmg, b.ownerId);
-              } else if (b.ownerId === this.localPlayerId && this.network.mode !== 'solo') {
-                this.network.sendPacket({
-                  type: 'damage_event',
-                  targetId: target.id,
-                  attackerId: b.ownerId,
-                  amount: dmg,
-                });
+          if (canDamagePlayersInPhase(this.phase)) {
+            for (const target of this.players.values()) {
+              if (!target.alive || target.team === b.team || target.invulnTimer > 0) continue;
+              const dist = Math.hypot(target.x - b.x, target.z - b.z);
+              if (dist < 4.2 && Math.abs(target.y - b.y) < 2.6) {
+                const dmg = dist < 2.0 ? 85 : 55;
+                if (
+                  target.id === this.localPlayerId ||
+                  (target.isCpu && (this.network.isHost || this.network.mode === 'solo'))
+                ) {
+                  this.damagePlayer(target, dmg, b.ownerId);
+                } else if (b.ownerId === this.localPlayerId && this.network.mode !== 'solo') {
+                  this.network.sendPacket({
+                    type: 'damage_event',
+                    targetId: target.id,
+                    attackerId: b.ownerId,
+                    amount: dmg,
+                  });
+                }
               }
             }
           }
-        }
 
-        if (b.ownerId === this.localPlayerId) {
-          this.queueNetworkPaint(b.x, b.y, b.z, 3.9, b.team);
+          if (b.ownerId === this.localPlayerId) {
+            this.queueNetworkPaint(b.x, b.y, b.z, 3.9, b.team);
+          }
         }
       } else {
         const pulse = b.fuse < 0.35 ? 1.25 : 1.0;
@@ -2287,6 +2464,9 @@ export class SceneController {
   }
 
   private spawnBurst(x: number, y: number, z: number, team: TeamId, count: number): void {
+    if (this.phase === 'playing' && this.replayRecorder.isRecording()) {
+      this.replayRecorder.recordBurst(this.matchElapsed, x, y, z, team, count);
+    }
     const simple = this.controls.simpleRendering || this.isSoftwareGl;
     const actualCount = simple ? Math.max(2, Math.ceil(count * 0.5)) : count;
     for (let k = 0; k < actualCount; k++) {
@@ -2374,6 +2554,10 @@ export class SceneController {
       ctx.beginPath();
       ctx.arc(cx + Math.cos(a) * dist, cy + Math.sin(a) * dist, r, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    if (this.phase === 'playing' && this.replayRecorder.isRecording()) {
+      this.replayRecorder.recordSplat(this.matchElapsed, worldX, worldY, worldZ, radius, team);
     }
 
     if (claimed > 0) {
@@ -2473,24 +2657,24 @@ export class SceneController {
     }
   }
 
-  private updateLocalCeilingVisibility(dt: number): void {
+  private updateLocalCeilingVisibility(dt: number, targetPlayer?: PlayerState | null): void {
     const ceilings = this.campus.upperCeilings;
     if (!ceilings || ceilings.length === 0) return;
-    const local = this.players.get(this.localPlayerId);
+    const focus = targetPlayer !== undefined ? targetPlayer : this.players.get(this.localPlayerId);
     const camX = this.camera.position.x;
     const camY = this.camera.position.y;
     const camZ = this.camera.position.z;
 
     for (const entry of ceilings) {
       const shouldFade =
-        Boolean(local) &&
+        Boolean(focus) &&
         shouldFadeCeilingForView(
           camX,
           camY,
           camZ,
-          local!.x,
-          local!.y,
-          local!.z,
+          focus!.x,
+          focus!.y,
+          focus!.z,
           entry.obs,
         );
       const targetOpacity = shouldFade ? 0.16 : 1.0;
@@ -2591,7 +2775,472 @@ export class SceneController {
     const local = this.players.get(this.localPlayerId);
     const didWin = this.winner === (local?.team ?? 'orange');
     soundEngine.playMatchEnd(didWin);
+
+    if (this.replayRecorder.isRecording()) {
+      const scoreboard = Array.from(this.players.values())
+        .sort((a, b) => b.paintedCells - a.paintedCells || b.splats - a.splats)
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          team: p.team,
+          weapon: p.weapon,
+          isCpu: p.isCpu,
+          splats: p.splats,
+          paintedCells: p.paintedCells,
+        }));
+      this.lastReplayData = this.replayRecorder.finalize(
+        Math.max(0.5, this.matchElapsed),
+        this.winner,
+        stats.orangePct,
+        stats.cyanPct,
+        scoreboard,
+        this.players.values(),
+      );
+      this.onReplayReady?.(this.lastReplayData);
+    }
+
     this.setPhase('gameover');
+  }
+
+  getLastReplayData(): ReplayData | null {
+    return this.lastReplayData;
+  }
+
+  enterReplay(data: ReplayData): void {
+    this.replayRecorder.cancel();
+    this.clearShowcase();
+    this.clearEntities();
+    applyActiveTeamPalette(data.teamPalette);
+    this.loadStageSpec(getStageSpec(data.stageId), false);
+    this.localPlayerId = data.localPlayerId;
+
+    const profile = getGraphicsProfile(this.controls, this.isSoftwareGl);
+    for (const member of data.roster) {
+      const p: PlayerState = {
+        id: member.id,
+        name: member.name,
+        team: member.team,
+        weapon: member.weapon,
+        isCpu: member.isCpu,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        grounded: true,
+        coyoteTimer: 0,
+        yaw: 0,
+        pitch: 0,
+        hp: PLAYER_MAX_HP,
+        maxHp: PLAYER_MAX_HP,
+        ink: PLAYER_MAX_INK,
+        maxInk: PLAYER_MAX_INK,
+        specialCharge: 0,
+        specialActiveTimer: 0,
+        submerging: false,
+        shooting: false,
+        alive: true,
+        respawnTimer: 0,
+        invulnTimer: 0,
+        hitFlashTimer: 0,
+        paintedCells: 0,
+        splats: 0,
+        joinedAt: 0,
+      };
+      this.players.set(p.id, p);
+      const rig = createCharacterRig(
+        p.team,
+        p.name,
+        p.weapon,
+        member.id === data.localPlayerId,
+        profile.shadowsEnabled,
+        this.shadowTexture,
+        profile.simpleRendering,
+      );
+      this.scene.add(rig.root);
+      this.rigs.set(p.id, rig);
+    }
+
+    this.replayData = data;
+    this.replayTime = -1;
+    this.replayPlaying = true;
+    this.replaySpeed = 1;
+    this.replayCameraMode = 'follow';
+    this.replayTargetId =
+      data.roster.find((r) => r.id === data.localPlayerId)?.id ?? data.roster[0]?.id ?? '';
+    this.replayBgmEnabled = true;
+
+    this.setPhase('replay');
+    this.stepReplayTo(0, 0.016, true, false);
+    this.syncBgmForPhase('replay');
+    this.emitReplaySnapshot();
+  }
+
+  exitReplay(): void {
+    this.replayPlaying = false;
+    this.replayData = null;
+    for (const rig of this.rigs.values()) {
+      rig.root.visible = true;
+    }
+    this.setPhase('gameover');
+  }
+
+  setReplayPlaying(playing: boolean): void {
+    if (!this.replayData) return;
+    if (playing && this.replayTime >= this.replayData.durationSec - 0.02) {
+      this.seekReplay(0);
+    }
+    this.replayPlaying = playing;
+    this.syncBgmForPhase('replay');
+    this.emitReplaySnapshot();
+  }
+
+  setReplaySpeed(speed: ReplaySpeed): void {
+    this.replaySpeed = speed;
+    this.emitReplaySnapshot();
+  }
+
+  setReplayCamera(mode: ReplayCameraMode, targetPlayerId?: string): void {
+    this.replayCameraMode = mode;
+    if (targetPlayerId && this.players.has(targetPlayerId)) {
+      this.replayTargetId = targetPlayerId;
+    }
+    if (this.phase === 'replay' && this.replayData) {
+      this.applyReplayPoseAndCamera(this.replayTime, 0.016, true);
+      this.emitReplaySnapshot();
+    }
+  }
+
+  setReplayBgmEnabled(enabled: boolean): void {
+    this.replayBgmEnabled = enabled;
+    if (this.phase === 'replay') {
+      this.syncBgmForPhase('replay');
+      this.emitReplaySnapshot();
+    }
+  }
+
+  seekReplay(timeSec: number): void {
+    if (!this.replayData || this.phase !== 'replay') return;
+    const clamped = Math.max(0, Math.min(this.replayData.durationSec, timeSec));
+    this.stepReplayTo(clamped, 0.016, true, false);
+    this.syncBgmForPhase('replay');
+    this.emitReplaySnapshot();
+  }
+
+  private updateReplayLoop(realDt: number): void {
+    if (!this.replayData) return;
+    if (this.replayPlaying) {
+      const targetTime = Math.min(
+        this.replayData.durationSec,
+        this.replayTime + realDt * this.replaySpeed,
+      );
+      this.stepReplayTo(targetTime, realDt * this.replaySpeed, false, true);
+      if (this.replayBgmEnabled) {
+        const desiredTrack = getReplayBgmTrackAtTime(this.replayData, this.replayTime);
+        if (soundEngine.getBgmTrack() !== desiredTrack) {
+          soundEngine.setBgmTrack(desiredTrack);
+        }
+      }
+      if (this.replayTime >= this.replayData.durationSec) {
+        this.replayPlaying = false;
+        this.syncBgmForPhase('replay');
+        this.emitReplaySnapshot();
+      }
+    } else {
+      // Gently allow camera orbit even when paused
+      this.applyReplayPoseAndCamera(this.replayTime, realDt, false);
+    }
+
+    const nowSec = performance.now() / 1000;
+    if (nowSec - this.lastReplayUiEmit > 0.08) {
+      this.lastReplayUiEmit = nowSec;
+      this.emitReplaySnapshot();
+    }
+  }
+
+  private stepReplayTo(
+    targetTime: number,
+    simDt: number,
+    forceSeekReset: boolean,
+    emitAudio: boolean,
+  ): void {
+    const data = this.replayData;
+    if (!data) return;
+
+    const needsReset =
+      forceSeekReset ||
+      this.replayTime < 0 ||
+      targetTime < this.replayTime - 0.0001 ||
+      targetTime - this.replayTime > 0.65;
+
+    if (needsReset) {
+      this.turf.reset(this.currentStage);
+      this.turf.applySnapshot(data.initialCells, data.initialUpperCells);
+      for (let i = 0; i < data.splats.length; i++) {
+        const s = data.splats[i];
+        if (s.t > targetTime) break;
+        const useUpper =
+          this.turf.isUpperLayerHeight(s.y) &&
+          this.turf.hasUpperPaintableAt(s.x, s.z);
+        this.turf.paintCircle(s.x, s.z, s.radius, s.team, useUpper ? 1 : 0);
+      }
+      this.redrawTurfCanvasFromGrid();
+
+      for (const p of this.projectiles) p.active = false;
+      for (const b of this.bombs) b.active = false;
+      for (const pt of this.particles) pt.active = false;
+      this.stepProjectiles(0);
+      this.stepBombs(0);
+      this.stepParticles(0);
+
+      this.replaySplatCursor = findEventCursorAtTime(data.splats, targetTime);
+      this.replayShotCursor = findEventCursorAtTime(data.shots, targetTime);
+      this.replayBombCursor = findEventCursorAtTime(data.bombs, targetTime);
+      this.replayBurstCursor = findEventCursorAtTime(data.bursts, targetTime);
+      this.replayCueCursor = findEventCursorAtTime(data.audioCues, targetTime);
+      this.replayTime = targetTime;
+    } else {
+      const stepDt = Math.max(0, targetTime - this.replayTime);
+      while (
+        this.replaySplatCursor < data.splats.length &&
+        data.splats[this.replaySplatCursor].t <= targetTime
+      ) {
+        const s = data.splats[this.replaySplatCursor++];
+        this.applySplat(s.x, s.z, s.radius, s.team, s.y);
+      }
+      while (
+        this.replayShotCursor < data.shots.length &&
+        data.shots[this.replayShotCursor].t <= targetTime
+      ) {
+        const sh = data.shots[this.replayShotCursor++];
+        this.spawnProjectile(
+          sh.ownerId,
+          sh.team,
+          sh.x,
+          sh.y,
+          sh.z,
+          sh.vx,
+          sh.vy,
+          sh.vz,
+          sh.paintRadius,
+          sh.damage,
+          sh.gravity,
+          sh.life,
+        );
+      }
+      while (
+        this.replayBombCursor < data.bombs.length &&
+        data.bombs[this.replayBombCursor].t <= targetTime
+      ) {
+        const bm = data.bombs[this.replayBombCursor++];
+        this.spawnBomb(bm.ownerId, bm.team, bm.x, bm.y, bm.z, bm.vx, bm.vy, bm.vz);
+      }
+      while (
+        this.replayBurstCursor < data.bursts.length &&
+        data.bursts[this.replayBurstCursor].t <= targetTime
+      ) {
+        const br = data.bursts[this.replayBurstCursor++];
+        this.spawnBurst(br.x, br.y, br.z, br.team, br.count);
+      }
+      while (
+        this.replayCueCursor < data.audioCues.length &&
+        data.audioCues[this.replayCueCursor].t <= targetTime
+      ) {
+        const cue = data.audioCues[this.replayCueCursor++];
+        if (emitAudio) {
+          const localMember = data.roster.find((r) => r.id === data.localPlayerId);
+          const didWin = data.winner === (localMember?.team ?? 'orange');
+          soundEngine.playReplayCue(cue.kind, didWin);
+        }
+      }
+
+      if (stepDt > 0) {
+        this.stepProjectiles(stepDt);
+        this.stepBombs(stepDt);
+        this.stepParticles(stepDt);
+      }
+      this.replayTime = targetTime;
+
+      const nowMs = performance.now();
+      if ((this.turfDirty || this.upperTurfDirty) && (this.exportingReplay || nowMs - this.lastTurfUploadMs >= 45)) {
+        this.lastTurfUploadMs = nowMs;
+        if (this.turfDirty) {
+          this.campus.turfTexture.needsUpdate = true;
+          this.turfDirty = false;
+        }
+        if (this.upperTurfDirty && this.campus.upperTurfTexture) {
+          this.campus.upperTurfTexture.needsUpdate = true;
+          this.upperTurfDirty = false;
+        }
+      }
+    }
+
+    this.applyReplayPoseAndCamera(targetTime, Math.max(0.001, simDt), needsReset);
+  }
+
+  private applyReplayPoseAndCamera(
+    timeSec: number,
+    animDt: number,
+    snapImmediate: boolean,
+  ): void {
+    const data = this.replayData;
+    if (!data) return;
+    const frame = sampleReplayFrameAt(data.frames, timeSec);
+    if (!frame) return;
+
+    this.replayOrangePct = frame.orangePct;
+    this.replayCyanPct = frame.cyanPct;
+    this.replayTimeRemaining = frame.timeRemaining;
+
+    const framePlayerMap = new Map(frame.players.map((fp) => [fp.id, fp]));
+    for (const p of this.players.values()) {
+      const fp = framePlayerMap.get(p.id);
+      if (!fp) continue;
+      p.x = fp.x;
+      p.y = fp.y;
+      p.z = fp.z;
+      p.vx = fp.vx;
+      p.vy = fp.vy;
+      p.vz = fp.vz;
+      p.yaw = fp.yaw;
+      p.pitch = fp.pitch;
+      p.hp = fp.hp;
+      p.ink = fp.ink;
+      p.submerging = fp.submerging;
+      p.shooting = fp.shooting;
+      p.alive = fp.alive;
+      p.specialActiveTimer = fp.specialActive ? 0.5 : 0;
+    }
+
+    const prevDisableAnim = this.controls.disablePlayerAnimation;
+    if (snapImmediate) {
+      // Snap rig transforms directly on seek
+      for (const p of this.players.values()) {
+        const rig = this.rigs.get(p.id);
+        if (rig) {
+          rig.root.position.set(p.x, p.y, p.z);
+          rig.root.rotation.y = p.yaw;
+        }
+      }
+    }
+    this.updateCharacterRigs(animDt, timeSec);
+    void prevDisableAnim;
+
+    const targetFrame =
+      framePlayerMap.get(this.replayTargetId) ?? frame.players[0] ?? null;
+    const pose = computeReplayCameraPose(
+      this.replayCameraMode,
+      targetFrame,
+      this.currentStage,
+      timeSec,
+    );
+
+    for (const [id, rig] of this.rigs.entries()) {
+      const p = this.players.get(id);
+      const isHiddenTarget = pose.hideTargetRig && id === targetFrame?.id;
+      rig.root.visible = Boolean(p?.alive) && !isHiddenTarget;
+    }
+
+    if (snapImmediate || this.replayCameraMode === 'pov' || this.exportingReplay) {
+      this.camPosCurrent.set(pose.posX, pose.posY, pose.posZ);
+      this.camTargetCurrent.set(pose.lookX, pose.lookY, pose.lookZ);
+    } else {
+      const k = 1 - Math.exp(-14 * Math.min(0.1, animDt));
+      _vec3A.set(pose.posX, pose.posY, pose.posZ);
+      _vec3B.set(pose.lookX, pose.lookY, pose.lookZ);
+      this.camPosCurrent.lerp(_vec3A, k);
+      this.camTargetCurrent.lerp(_vec3B, k);
+    }
+
+    this.camera.position.copy(this.camPosCurrent);
+    this.camera.lookAt(this.camTargetCurrent);
+    if (Math.abs(this.camera.fov - pose.fov) > 0.2) {
+      this.camera.fov = pose.fov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const focusPlayer = targetFrame ? this.players.get(targetFrame.id) ?? null : null;
+    this.updateLocalCeilingVisibility(snapImmediate ? 1 : animDt, focusPlayer);
+  }
+
+  private getReplaySnapshot(): ReplayPlaybackSnapshot {
+    return {
+      playing: this.replayPlaying,
+      currentTime: Math.max(0, this.replayTime),
+      duration: this.replayData?.durationSec ?? 0,
+      speed: this.replaySpeed,
+      cameraMode: this.replayCameraMode,
+      targetPlayerId: this.replayTargetId,
+      timeRemaining: this.replayTimeRemaining,
+      orangePct: this.replayOrangePct,
+      cyanPct: this.replayCyanPct,
+      bgmEnabled: this.replayBgmEnabled,
+    };
+  }
+
+  private emitReplaySnapshot(): void {
+    this.onReplayUpdate?.(this.getReplaySnapshot());
+  }
+
+  beginExportSession(width: number, height: number): void {
+    this.exportingReplay = true;
+    this.replayPlaying = false;
+    soundEngine.setBgmPaused(true);
+    this.savedExportViewport = {
+      width: this.container.clientWidth || window.innerWidth,
+      height: this.container.clientHeight || window.innerHeight,
+      pixelRatio: this.renderer.getPixelRatio(),
+    };
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / Math.max(1, height);
+    this.camera.updateProjectionMatrix();
+  }
+
+  renderReplayFrameForExport(
+    matchTimeSec: number,
+    stepDt: number,
+    cameraMode: ReplayCameraMode,
+    targetPlayerId: string,
+    forceReset: boolean,
+  ): { canvas: HTMLCanvasElement; snapshot: ReplayPlaybackSnapshot } {
+    this.replayCameraMode = cameraMode;
+    if (targetPlayerId && this.players.has(targetPlayerId)) {
+      this.replayTargetId = targetPlayerId;
+    }
+    this.stepReplayTo(matchTimeSec, stepDt, forceReset, false);
+    if (this.turfDirty) {
+      this.campus.turfTexture.needsUpdate = true;
+      this.turfDirty = false;
+    }
+    if (this.upperTurfDirty && this.campus.upperTurfTexture) {
+      this.campus.upperTurfTexture.needsUpdate = true;
+      this.upperTurfDirty = false;
+    }
+    this.renderer.render(this.scene, this.camera);
+    return {
+      canvas: this.renderer.domElement,
+      snapshot: this.getReplaySnapshot(),
+    };
+  }
+
+  endExportSession(restoreTimeSec: number): void {
+    if (this.savedExportViewport) {
+      const { width, height, pixelRatio } = this.savedExportViewport;
+      this.renderer.setPixelRatio(pixelRatio);
+      this.renderer.setSize(width, height, true);
+      this.camera.aspect = width / Math.max(1, height);
+      this.camera.updateProjectionMatrix();
+      this.savedExportViewport = null;
+    }
+    this.exportingReplay = false;
+    if (this.phase === 'replay' && this.replayData) {
+      this.stepReplayTo(restoreTimeSec, 0.016, true, false);
+      this.syncBgmForPhase('replay');
+      this.emitReplaySnapshot();
+    }
+    soundEngine.setBgmPaused(false);
   }
 
   private emitHudNow(): void {
