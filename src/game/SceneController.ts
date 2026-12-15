@@ -1924,9 +1924,18 @@ export class SceneController {
       }),
     })
       .then(async (res) => {
-        const data = (await res.json()) as { orders?: CpuAiOrder[]; error?: string };
+        const rawText = await res.text();
+        let data: { orders?: CpuAiOrder[]; error?: string } | null = null;
+        try {
+          data = JSON.parse(rawText) as { orders?: CpuAiOrder[]; error?: string };
+        } catch {
+          data = null;
+        }
         if (!res.ok) {
-          throw new Error(data.error || `Gemini CPU error (${res.status})`);
+          throw new Error(data?.error || `Gemini CPU error (${res.status})`);
+        }
+        if (!data) {
+          throw new Error('Gemini CPU API returned invalid JSON');
         }
         if (this.disposed) return;
         if (this.lastGeminiErrorReported !== null) {
